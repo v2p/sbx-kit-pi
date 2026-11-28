@@ -400,8 +400,8 @@ OpenAI OAuth access and refresh tokens are available inside the sandbox at
 identify your ChatGPT account. Keep the sandbox private and never share that
 file. Prefer proxy-managed credentials for other services.
 
-Network access is restricted by `sbx-kit-pi.yaml`. Pi's update check and telemetry are
-disabled. The kit does not write Pi user settings.
+Network access is restricted by `sbx-kit-pi.yaml`. Pi's update check is disabled,
+and Pi does not report install telemetry. The kit does not write Pi user settings.
 
 Run `/logout` in Pi to remove its local credential. To also remove a host-stored
 credential, remove the `openai-codex` binding using the `sbx` commands supported

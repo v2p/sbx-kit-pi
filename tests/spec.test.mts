@@ -16,7 +16,6 @@ const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
 const packageMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
   version: string;
   devDependencies: Record<string, string>;
-  overrides: Record<string, string>;
 };
 const runtimeMetadata = JSON.parse(
   fs.readFileSync(path.join(root, "runtime/package.json"), "utf8"),
@@ -81,14 +80,13 @@ test("the image entrypoint applies Pi defaults and preserves caller overrides", 
   ]);
 });
 
-test("keeps Pi and its security overrides aligned between tests and the image", () => {
+test("keeps the Pi version aligned between tests and the image", () => {
   const imageVersion = dockerfile.match(/^ARG PI_AGENT_VERSION=(.+)$/m)?.[1];
   assert.equal(imageVersion, packageMetadata.devDependencies["@earendil-works/pi-coding-agent"]);
   assert.equal(imageVersion, runtimeMetadata.dependencies["@earendil-works/pi-coding-agent"]);
-  assert.deepEqual(runtimeMetadata.overrides, packageMetadata.overrides);
 });
 
-test("Pi's modular runtime uses patched dependencies for model globs and HTTP", () => {
+test("Pi's runtime supports model globs, extensions, skills, and HTTP", () => {
   const result = spawnSync(
     process.execPath,
     [path.join(root, "scripts/check-pi-runtime.mts"), root],
@@ -193,8 +191,8 @@ test("keeps the OAuth binding and protected credential file intact", () => {
   });
 });
 
-test("disables update checks and telemetry at runtime", () => {
-  assert.match(dockerfile, /ENV PI_SKIP_VERSION_CHECK=1 \\\n {4}PI_TELEMETRY=0/);
+test("disables update checks at runtime", () => {
+  assert.match(dockerfile, /^ENV PI_SKIP_VERSION_CHECK=1$/m);
   assert.match(dockerfile, /ENTRYPOINT \["\/opt\/sbx-kit-pi\/scripts\/container-entrypoint"\]/);
   assert.match(dockerfile, /^CMD \[\]$/m);
 });

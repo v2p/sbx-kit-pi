@@ -3,9 +3,7 @@
 ## Pi installation
 
 The image installs the locked production dependencies from `runtime/` under
-`/opt/sbx-kit-pi/runtime/`. The `pi` command uses the modular `dist/cli.js` entrypoint
-with the kit's security overrides. The prebuilt CLI bundle is removed so it cannot
-load embedded, unpatched dependencies.
+`/opt/sbx-kit-pi/runtime/`. The `pi` command uses the modular `dist/cli.js` entrypoint.
 
 ## Node proxy warning
 

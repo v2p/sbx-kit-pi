@@ -6,16 +6,14 @@ FROM docker/sandbox-templates:shell-docker-0.10.0
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 RUN node -e 'if (process.features.typescript !== "strip") process.exit(1)'
 
-ARG PI_AGENT_VERSION=1.4.0
+ARG PI_AGENT_VERSION=1.7.0
 
-ENV PI_SKIP_VERSION_CHECK=1 \
-    PI_TELEMETRY=0
+ENV PI_SKIP_VERSION_CHECK=1
 ENTRYPOINT ["/opt/sbx-kit-pi/scripts/container-entrypoint"]
 CMD []
 
 COPY --chown=1000:1000 runtime/package.json runtime/package-lock.json /opt/sbx-kit-pi/runtime/
-# The locked project install applies the runtime manifest's security overrides.
-# Use modular JS so bundled copies cannot bypass them.
+# Install the audited production lockfile and run Pi's modular CLI.
 RUN npm ci --prefix /opt/sbx-kit-pi/runtime --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm audit --prefix /opt/sbx-kit-pi/runtime --omit=dev --audit-level=moderate \
     && node -e 'const fs = require("node:fs"); const file = "/opt/sbx-kit-pi/runtime/node_modules/@earendil-works/pi-coding-agent/package.json"; const pkg = JSON.parse(fs.readFileSync(file)); pkg.bin.pi = "dist/cli.js"; pkg.exports["./rpc-entry"].import = "./dist/rpc-entry.js"; fs.writeFileSync(file, JSON.stringify(pkg, null, 2));' \

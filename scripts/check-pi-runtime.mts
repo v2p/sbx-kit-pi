@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -7,20 +6,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 // Exercise the actual Pi install, both in checkout tests and the image smoke test.
-const manifest = path.resolve(process.argv[2] ?? ".", "package.json");
-const metadata = JSON.parse(fs.readFileSync(manifest, "utf8"));
-const entry = path.join(
-  path.dirname(manifest),
+const entry = path.resolve(
+  process.argv[2] ?? ".",
   "node_modules/@earendil-works/pi-coding-agent/dist/index.js",
 );
 const piRequire = createRequire(entry);
-for (const dependency of ["minimatch", "undici"]) {
-  assert.equal(piRequire(`${dependency}/package.json`).version, metadata.overrides[dependency]);
-}
 const moduleUrl = (relative: string) =>
   pathToFileURL(path.join(path.dirname(entry), relative)).href;
-const { isBundledNode } = await import(moduleUrl("config.js"));
-assert.equal(isBundledNode, false);
 
 // These are Pi's model-scope glob semantics, not just direct minimatch calls.
 const { resolveModelScopeFromModels } = await import(moduleUrl("core/model-resolver.js"));
@@ -91,6 +83,4 @@ try {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await undici.getGlobalDispatcher().close();
 }
-console.log(
-  "Pi runtime: patched dependencies, model globs, extensions, skills, and HTTP transport OK",
-);
+console.log("Pi runtime: model globs, extensions, skills, and HTTP transport OK");
