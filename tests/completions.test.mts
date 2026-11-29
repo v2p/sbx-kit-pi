@@ -87,6 +87,10 @@ test("completion offers context-specific launcher commands and flags, not Pi arg
   assert.deepEqual(f.complete("test-rpc", ""), ["words", "git-commit"]);
   assert.deepEqual(f.complete("test-rpc", "git-commit", ""), ["words"]);
   assert.deepEqual(f.complete("config"), ["words", "config-show"]);
+  assert.deepEqual(f.complete("sbxenv"), ["words", "sbxenv-create"]);
+  assert.deepEqual(f.complete("sbxenv-create", ""), ["words", "--help"]);
+  assert.deepEqual(f.complete("sbxenv-create", "--env"), ["words"]);
+  assert.deepEqual(f.complete("sbxenv-create", "extra", ""), ["words"]);
   assert.deepEqual(f.complete("alias"), ["words", "alias-set"]);
   assert.deepEqual(f.complete("status"), ["words", "status-show"]);
   assert.deepEqual(f.complete("plan"), ["words", "plan-show"]);
@@ -226,7 +230,14 @@ test("Zsh displays help without inserting descriptions", { skip: !zshAvailable }
     const separator = output.indexOf("INSERT");
     return { labels: output.slice(0, separator), words: output.slice(separator + 1) };
   };
-  for (const input of [[""], ["--rec"], ["config"], ["completion", "z"], ["test-rpc", "g"]]) {
+  for (const input of [
+    [""],
+    ["--rec"],
+    ["config"],
+    ["sbxenv"],
+    ["completion", "z"],
+    ["test-rpc", "g"],
+  ]) {
     const { labels, words } = suggest(...input);
     assert.ok(words.length > 0);
     assert.equal(labels.length, words.length);

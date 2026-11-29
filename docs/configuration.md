@@ -13,10 +13,20 @@ in merge order, or a directory's `sbxenv.yaml`. Pi TOML is loaded beside the fir
 file. `--config PATH` selects TOML and its sibling YAML.
 `--env` and `--config` are mutually exclusive.
 
+`sbx-pi sbxenv-create` writes a minimal `sbxenv.yaml` in the current directory
+without invoking Git, Docker or Pi, loading global/project configuration, or
+searching parent directories. It accepts no arguments and refuses existing files,
+directories, symlinks, or a held configuration lock. Edit the YAML before launching
+to customize it.
+
 Every launch uses native YAML. If discovery finds no configuration, launch creates
 `sbxenv.yaml` in the current directory. If only Pi TOML exists, launch creates YAML
 beside it. Explicit `--env` files must already exist. Generated files select
-`workspace: .`, the Pi agent, and an empty mixin list unless `--kit` is supplied.
+`workspace: .`, the Pi agent, an empty mixin list unless `--kit` is supplied,
+and `sandboxOptions.memory: 2g`. CPU allocation uses Docker's default. These
+resource defaults apply only when generating a new file; existing files and
+explicit resource settings are preserved, including during recreation. Edit
+`sandboxOptions` in YAML to choose different limits.
 Read-only `config-show`, `status-show`, and `plan-show` never create project files; planning
 requires existing YAML.
 
@@ -34,7 +44,7 @@ The launcher appends a stable private YAML layer under
 This supplies the installed checkout's Pi kit and session mount, plus default
 agent and name values only when missing. Omitting `workspace` keeps native
 mountless behavior. Native lists concatenate; user YAML is not copied or flattened.
-Only explicit `--kit`/`--no-kits` options rewrite the project's kit list; other
+On launch, only explicit `--kit`/`--no-kits` options rewrite the project's kit list; other
 settings and comments are preserved. Do not repeat the launcher's
 Pi kit or its session mount in your project YAML.
 

@@ -104,13 +104,24 @@ variables, ports, resources, credentials, MCP, and host lifecycle commands.
 environment arguments. This kit uses Docker's v3 workload manifest; add only
 schema-v3 mixins. V2 kits cannot be combined with it.
 
-From your project configuration directory:
+To create a minimal **`sbxenv.yaml`** without launching Docker or Pi:
+
+```console
+sbx-pi sbxenv-create
+```
+
+This writes in the current directory, with an empty mixin list and a `2g` memory
+limit. It does not search parent directories or load existing configuration, and
+refuses to overwrite any existing file. It takes no arguments; edit the YAML
+before launching if you need other settings.
+
+Alternatively, create or update configuration and launch in one step:
 
 ```console
 sbx-pi --kit docker.io/acme/node-kit:1.2.0 --kit ./sandbox-kits/project-tools
 ```
 
-This creates or updates **`sbxenv.yaml`**, then launches. For example, with optional
+This saves kit selections in **`sbxenv.yaml`**, then launches. For example, with optional
 mounts, ports, and resources added manually:
 
 ```yaml
@@ -131,7 +142,10 @@ sandboxOptions:
   memory: 4g
 ```
 
-A plain launch creates a minimal file with `workspace: .` and an empty mixin list.
+A plain launch creates a file with `workspace: .`, an empty mixin list, and
+`sandboxOptions.memory: 2g`. CPU allocation uses Docker's default. Edit
+`sandboxOptions` to override resource limits, as in the example above. Existing
+files are not given new resource defaults, including during recreation.
 `--kit` replaces the saved list with the references supplied on that invocation;
 `--no-kits` saves an empty list. Without either option, the list is left unchanged.
 Edits preserve unrelated YAML fields and comments. Global host RPC policy is never

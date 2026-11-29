@@ -112,9 +112,14 @@ export function writeEnvironmentOverlay(
   return file;
 }
 
-// Only launches write project configuration. Preserve all unrelated YAML fields
-// and comments; refuse indirect writes and concurrent launcher edits.
-export function saveEnvironment(file: string, kits: string[] | undefined, agent: string): boolean {
+// Launches and sbxenv-create write project configuration. Preserve all unrelated
+// YAML fields and comments; refuse indirect writes and concurrent launcher edits.
+export function saveEnvironment(
+  file: string,
+  kits: string[] | undefined,
+  agent: string,
+  createOnly = false,
+): boolean {
   const lock = `${file}.lock`;
   let descriptor: number;
   try {
@@ -133,6 +138,9 @@ export function saveEnvironment(file: string, kits: string[] | undefined, agent:
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (existing && createOnly) {
+      throw new Error(`Environment already exists: ${file}; refusing to overwrite`);
+    }
     if (existing && !existing.isFile()) {
       throw new Error(`Refusing to replace non-regular environment file: ${file}`);
     }
@@ -156,7 +164,13 @@ export function saveEnvironment(file: string, kits: string[] | undefined, agent:
     } else {
       content =
         "# Docker Sandbox settings. sbx-pi adds its Pi kit and persistent session mount.\n" +
-        stringify({ schemaVersion: "1", agent, workspace: ".", kits: kits ?? [] });
+        stringify({
+          schemaVersion: "1",
+          agent,
+          workspace: ".",
+          kits: kits ?? [],
+          sandboxOptions: { memory: "2g" },
+        });
       changed = kits !== undefined && kits.length > 0;
     }
     fs.writeFileSync(temporary, content, {

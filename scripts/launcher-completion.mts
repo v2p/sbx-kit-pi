@@ -41,6 +41,9 @@ function complete(args: string[]): Completion {
   if (previous[0] === "completion") {
     return ["words", previous.length === 1 ? ["zsh"] : []];
   }
+  if (previous[0] === "sbxenv-create") {
+    return ["words", previous.length === 1 ? ["--help"] : []];
+  }
   if (previous[0] === "test-rpc") {
     return ["words", previous.length === 1 ? ["git-commit"] : []];
   }
@@ -95,6 +98,7 @@ function complete(args: string[]): Completion {
     mode === "run" && previous.length === 0
       ? [
           "config-show",
+          "sbxenv-create",
           "alias-set",
           "status-show",
           "plan-show",

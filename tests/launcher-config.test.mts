@@ -306,6 +306,90 @@ test("alias-set refuses locked files and symlinks without touching their targets
   assert.equal(fs.existsSync(`${f.global}.lock`), false);
 });
 
+test("sbxenv-create writes a minimal config here without discovery, Git, Docker, or launch state", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.manifest, "invalid parent configuration");
+  fs.writeFileSync(f.global, "invalid global configuration");
+  fs.writeFileSync(path.join(f.workspace, "sbxenv.yaml"), "invalid parent YAML: [");
+  fs.writeFileSync(path.join(f.dir, "bin", "git"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  const result = f.run(["sbxenv-create"], { SBX_PI_HOST_RPC_ALLOW: "invalid" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Created/);
+  const file = path.join(f.subdir, "sbxenv.yaml");
+  assert.deepEqual(parseYaml(fs.readFileSync(file, "utf8")), {
+    schemaVersion: "1",
+    agent: path.basename(root),
+    workspace: ".",
+    kits: [],
+    sandboxOptions: { memory: "2g" },
+  });
+  assert.deepEqual(fs.readdirSync(f.subdir), ["sbxenv.yaml"]);
+  assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
+  assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
+  assert.deepEqual(fs.readdirSync(f.env.HOME), []);
+});
+
+test("sbxenv-create refuses existing files, directories, symlinks, and locks without modifying data", (t) => {
+  for (const kind of ["file", "directory", "symlink", "broken symlink", "lock"]) {
+    const f = fixture(t);
+    const file = path.join(f.subdir, "sbxenv.yaml");
+    const target = path.join(f.dir, "target.yaml");
+    const original = "# Keep existing data\nnot valid YAML: [";
+    fs.writeFileSync(target, original);
+    if (kind === "file") {
+      fs.writeFileSync(file, original);
+    }
+    if (kind === "directory") {
+      fs.mkdirSync(file);
+    }
+    if (kind === "symlink") {
+      fs.symlinkSync(target, file);
+    }
+    if (kind === "broken symlink") {
+      fs.symlinkSync(`${target}.missing`, file);
+    }
+    if (kind === "lock") {
+      fs.writeFileSync(`${file}.lock`, "another writer");
+    }
+    const result = f.run(["sbxenv-create"]);
+    assert.equal(result.status, 2, kind);
+    assert.match(result.stderr, kind === "lock" ? /locked/ : /already exists/);
+    if (kind === "file") {
+      assert.equal(fs.readFileSync(file, "utf8"), original);
+    }
+    if (kind === "directory") {
+      assert.ok(fs.statSync(file).isDirectory());
+    }
+    if (kind === "symlink") {
+      assert.equal(fs.readlinkSync(file), target);
+    }
+    if (kind === "broken symlink") {
+      assert.equal(fs.readlinkSync(file), `${target}.missing`);
+      assert.equal(fs.existsSync(`${target}.missing`), false);
+    }
+    assert.equal(fs.readFileSync(target, "utf8"), original);
+    if (kind === "lock") {
+      assert.equal(fs.readFileSync(`${file}.lock`, "utf8"), "another writer");
+      assert.equal(fs.existsSync(file), false);
+    } else {
+      assert.equal(fs.existsSync(`${file}.lock`), false);
+    }
+    assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
+  }
+});
+
+test("sbxenv-create rejects arguments without creating a config or invoking Docker", (t) => {
+  const f = fixture(t);
+  for (const args of [["extra"], ["--env", ".."], ["--kit", "tools"], ["--recreate"]]) {
+    const result = f.run(["sbxenv-create", ...args]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /Usage: sbx-pi sbxenv-create/);
+  }
+  assert.deepEqual(fs.readdirSync(f.subdir), []);
+  assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
+  assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
+});
+
 test("first launch saves a native environment; later launches reuse it without rewriting", (t) => {
   const f = fixture(t);
   const file = path.join(f.subdir, "sbxenv.yaml");
@@ -319,6 +403,7 @@ test("first launch saves a native environment; later launches reuse it without r
     agent: path.basename(root),
     workspace: ".",
     kits: [],
+    sandboxOptions: { memory: "2g" },
   });
   assert.equal(fs.existsSync(path.join(f.subdir, "sbx-pi.toml")), false);
   assert.equal(parseYaml(content).host_rpc, undefined);
@@ -363,6 +448,7 @@ test("launch expands aliases and saves portable kit references for subsequent la
       agent: path.basename(root),
       workspace: ".",
       kits: ["docker.io/acme/node:1", './kits/tools "quoted"', remote, "./kits/project"],
+      sandboxOptions: { memory: "2g" },
     },
   );
   assert.deepEqual(f.show().environmentFiles, [path.join(f.subdir, "sbxenv.yaml")]);
@@ -371,6 +457,24 @@ test("launch expands aliases and saves portable kit references for subsequent la
   fs.rmSync(f.global);
   assert.equal(f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" }).status, 0);
   assert.equal(fs.readFileSync(file, "utf8"), saved);
+});
+
+test("existing environments retain their resource settings when launching and editing kits", (t) => {
+  for (const sandboxOptions of [undefined, { memory: "4g", cpus: 4 }]) {
+    const f = fixture(t);
+    const file = path.join(f.subdir, "sbxenv.yaml");
+    const original = { schemaVersion: "1", workspace: ".", sandboxOptions };
+    fs.writeFileSync(file, JSON.stringify(original));
+    for (const args of [[], ["--recreate", "--kit", "./tools"]]) {
+      const result = f.run(args, { SBX_PI_HOST_RPC_ALLOW: "off" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(parseYaml(fs.readFileSync(file, "utf8")).sandboxOptions, sandboxOptions);
+      const provision = f.calls().find((call) => call[0] === "env" && call[1] === "run");
+      assert.ok(provision);
+      const overlay = parseYaml(fs.readFileSync(provision[3], "utf8"));
+      assert.equal(overlay.sandboxOptions, undefined, "do not override native resources");
+    }
+  }
 });
 
 test("kit edits refuse malformed YAML, directories, symlinks, and locks without modifying data", (t) => {

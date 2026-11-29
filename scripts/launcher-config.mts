@@ -373,6 +373,11 @@ try {
     const { hostRpcAllow, hostRpcHandlers, hostRpcHandlerCwd } = hostRpcConfig(global, file);
     const { testGitCommit } = await import("./host-rpc-test.mts");
     await testGitCommit(hostRpcAllow, hostRpcHandlers, hostRpcHandlerCwd);
+  } else if (command === "sbxenv-create") {
+    if (args.length) {
+      throw new Error("Usage: sbx-pi sbxenv-create");
+    }
+    saveEnvironment(path.join(process.cwd(), "sbxenv.yaml"), undefined, path.basename(root), true);
   } else if (command === "alias-set") {
     createAlias(args);
   } else if (["fields", "environment", "record", "compare", "forget"].includes(command)) {

@@ -20,6 +20,7 @@ if (( CURRENT == 2 )); then
   descriptions+=(
     plan-show 'Inspect Docker environment changes without applying them'
     config-show 'Print resolved configuration as JSON'
+    sbxenv-create 'Create a minimal sbxenv.yaml here without launching; never overwrite'
     alias-set 'Save a named kit alias in global configuration'
     status-show 'Report sandbox status without changing it'
     completion 'Generate a Zsh autoload completion file'

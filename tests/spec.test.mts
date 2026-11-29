@@ -234,6 +234,8 @@ test("launcher help works without dependencies, configuration, or Docker", () =>
     ["status-show", "--help"],
     ["plan-show", "--help"],
     ["config-show", "--help"],
+    ["sbxenv-create", "--help"],
+    ["sbxenv-create", "-h"],
     ["alias-set", "--help"],
     ["test-rpc", "--help"],
     ["test-rpc", "git-commit", "--help"],

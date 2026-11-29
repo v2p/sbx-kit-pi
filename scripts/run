@@ -7,6 +7,7 @@ usage() {
     '       sbx-pi status-show [OPTIONS]' \
     '       sbx-pi plan-show [OPTIONS]' \
     '       sbx-pi config-show [OPTIONS]' \
+    '       sbx-pi sbxenv-create' \
     '       sbx-pi alias-set NAME KIT [--replace]' \
     '       sbx-pi completion zsh' \
     '       sbx-pi test-rpc git-commit' \
@@ -26,6 +27,8 @@ usage() {
     '  --config PATH        Select Pi TOML and its sibling sbxenv.yaml.' \
     '  -h, --help           Show this help without starting Docker Sandbox.' \
     '' \
+    'sbxenv-create writes a minimal sbxenv.yaml in the current directory without launching.' \
+    'It defaults to 2g memory and refuses to overwrite an existing file.' \
     'test-rpc git-commit tests host approval/signing without creating a repository commit.' \
     'status-show, plan-show, and config-show are read-only; they do not accept kit edits.' \
     'Launcher options must precede Pi arguments; use -- to pass Pi --help.' \
@@ -37,7 +40,7 @@ usage() {
 }
 
 if [[ ${1:-} == -h || ${1:-} == --help ]] ||
-   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == status-show || ${1:-} == plan-show || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
+   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == status-show || ${1:-} == plan-show || ${1:-} == sbxenv-create || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
    [[ ${1:-} == test-rpc && ${2:-} == git-commit && ( ${3:-} == -h || ${3:-} == --help ) ]]; then
   usage
   exit 0
@@ -57,10 +60,11 @@ if [[ ${1:-} == completion || ${1:-} == _complete ]]; then
   exec node "$kit_dir/scripts/launcher-completion.mts" "$@"
 fi
 
-# Host diagnostics must not discover/write environment YAML or start Docker/Pi.
-if [[ ${1:-} == test-rpc ]]; then
+# Standalone commands bypass project discovery and all launch-time side effects.
+if [[ ${1:-} == test-rpc || ${1:-} == sbxenv-create ]]; then
+  command=$1
   shift
-  exec node "$kit_dir/scripts/launcher-config.mts" test-rpc "$@"
+  exec node "$kit_dir/scripts/launcher-config.mts" "$command" "$@"
 fi
 
 recreate_existing=0
