@@ -231,7 +231,6 @@ test("launcher help works without dependencies, configuration, or Docker", () =>
   for (const args of [
     ["--help"],
     ["-h"],
-    ["status-show", "--help"],
     ["plan-show", "--help"],
     ["config-show", "--help"],
     ["sbxenv-create", "--help"],

@@ -71,12 +71,17 @@ export function writeNetworkKit(config: ResolvedConfig, directory: string): stri
   return kit;
 }
 
-export function writeEnvironmentOverlay(
-  config: ResolvedConfig,
-  directory: string,
-  sessionDir: string,
-  importDir: string | null,
-): string {
+export function environmentOverlayFile(config: ResolvedConfig): string {
+  return path.join(
+    path.dirname(config.stateFile),
+    path.basename(config.stateFile, ".json"),
+    "pi.sbxenv.yaml",
+  );
+}
+
+export function writeEnvironmentOverlay(config: ResolvedConfig, importDir: string | null): string {
+  const file = environmentOverlayFile(config);
+  const directory = path.dirname(file);
   const agent = path.basename(config.baseKitDirectory);
   const metadata = inspectEnvironment(config.environmentFiles, agent);
   const overlay: {
@@ -88,7 +93,7 @@ export function writeEnvironmentOverlay(
   } = {
     agent,
     kits: [config.baseKitDirectory],
-    additionalWorkspaces: [{ path: sessionDir }],
+    additionalWorkspaces: [{ path: config.sessionDirectory }],
   };
   if (metadata.schemaVersion === undefined) {
     overlay.schemaVersion = "1";
@@ -107,7 +112,6 @@ export function writeEnvironmentOverlay(
   }
   // Keep the path stable across launches: Docker records approval by environment
   // identity, including ordered file paths. Never write into the agent workspace.
-  const file = path.join(directory, "pi.sbxenv.yaml");
   writePrivateYaml(file, overlay);
   return file;
 }

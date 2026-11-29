@@ -12,6 +12,7 @@ export interface Preferences {
 export interface ResolvedConfig {
   schemaVersion: 1;
   workspace: string;
+  sessionDirectory: string;
   projectFile: string | null;
   globalFile: string | null;
   kitsChanged: boolean;
@@ -20,6 +21,7 @@ export interface ResolvedConfig {
   networkAllow: string[];
   baseKitDirectory: string;
   hostRpcAllow: string;
+  hostRpcPolicySource: string;
   hostRpcHandlers: HandlerCommands;
   hostRpcHandlerCwd: string;
   sandboxName: string | null;
@@ -33,11 +35,22 @@ export interface AppliedConfig extends ResolvedConfig {
   appliedAt: string;
 }
 
-export interface ConfigStatus {
-  sandbox: string | null;
+// Public launcher diagnostics, not Docker's merged configuration or runtime state.
+export interface ConfigReport {
   projectDirectory: string;
-  status: "not-created" | "unknown" | "exists";
-  managedBy: string;
+  projectFile: string | null;
+  globalFile: string | null;
+  sandboxName: string | null;
   environmentFiles: string[];
-  hint: string;
+  missingEnvironmentFiles: string[];
+  overlayFile: string;
+  sessionDirectory: string;
+  nativeArguments: string[];
+  baseKitDirectory: string;
+  baseKitVersion: string;
+  networkAllow: string[];
+  hostRpcAllow: string;
+  hostRpcPolicySource: string;
+  hostRpcHandlers: HandlerCommands;
+  hostRpcHandlerCwd: string;
 }

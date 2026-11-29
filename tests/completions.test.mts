@@ -92,14 +92,13 @@ test("completion offers context-specific launcher commands and flags, not Pi arg
   assert.deepEqual(f.complete("sbxenv-create", "--env"), ["words"]);
   assert.deepEqual(f.complete("sbxenv-create", "extra", ""), ["words"]);
   assert.deepEqual(f.complete("alias"), ["words", "alias-set"]);
-  assert.deepEqual(f.complete("status"), ["words", "status-show"]);
   assert.deepEqual(f.complete("plan"), ["words", "plan-show"]);
   assert.deepEqual(f.complete("--rec"), ["words", "--recreate"]);
-  for (const command of [["status-show"], ["plan-show"], ["config-show"]]) {
+  for (const command of [["plan-show"], ["config-show"]]) {
     assert.equal(f.complete(...command, "--").includes("--kit"), false);
     assert.equal(f.complete(...command, "--").includes("--no-kits"), false);
   }
-  assert.deepEqual(f.complete("status-show", "--rec"), ["words"]);
+  assert.deepEqual(f.complete("plan-show", "--rec"), ["words"]);
   assert.deepEqual(f.complete("config-show", "--con"), ["words", "--config"]);
   assert.deepEqual(f.complete("--config", "a file"), ["files"]);
   assert.deepEqual(f.complete("--env", "a file"), ["files"]);

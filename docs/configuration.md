@@ -27,8 +27,9 @@ and `sandboxOptions.memory: 2g`. CPU allocation uses Docker's default. These
 resource defaults apply only when generating a new file; existing files and
 explicit resource settings are preserved, including during recreation. Edit
 `sandboxOptions` in YAML to choose different limits.
-Read-only `config-show`, `status-show`, and `plan-show` never create project files; planning
-requires existing YAML.
+`config-show` never writes files or calls Docker. `plan-show` never creates project
+files or sandbox resources, but can refresh the private launcher adapter and network
+kit; planning requires existing YAML. See [diagnostics and plans](#launcher-diagnostics-and-docker-plans).
 
 The first YAML file's directory is the project configuration directory, used for
 session persistence and the default sandbox name. It need not be the mounted
@@ -67,11 +68,73 @@ passthrough. An interactive terminal is allocated when stdin/stdout are terminal
 Verify this flow on the host's experimental `sbx` release, including OAuth login
 and session environment values.
 
-`status-show` lists sandboxes and reports `not-created` or `exists` for literal names,
-and `unknown` for names requiring Docker argument expansion. It does not claim
-native configuration is current: inspect `plan-show`. Workspace, kit, port, credential,
-and resource changes take effect on recreation. Local kit contents and mutable
-references may change without a detectable plan difference.
+## Launcher diagnostics and Docker plans
+
+These commands answer different questions; neither starts Pi:
+
+| Command | Question answered | Value beyond standard commands |
+| --- | --- | --- |
+| `sbx-pi config-show` | Which configuration did the launcher select, where are sessions stored, and which host permissions/handlers will it use? | Resolves the launcher's discovery, private paths, supplemental network settings and host RPC policy, which Docker and Pi do not manage. |
+| `sbx-pi plan-show` | What would Docker change for this launch configuration? | Calls native `sbx env plan` with **all** selected layers, including the launcher's private Pi/session/network adapter. Planning only the project YAML would omit that adapter. |
+| `sbx ls` | What sandboxes exist and what is their runtime status? | Native Docker status; no launcher-specific status tracking or drift claim. |
+
+### `config-show`: launcher diagnostics, not effective sandbox settings
+
+Outputs JSON without invoking Docker, running host handlers, or writing any files.
+It works before the first launch. The report includes:
+
+- `projectDirectory`: the directory used for configuration discovery, default
+  sandbox identity and session persistence, **not** Docker's resolved workspace.
+- `projectFile` and `globalFile`: loaded Pi TOML files, or `null` if absent.
+- `environmentFiles`: user YAML paths in merge order. `missingEnvironmentFiles`
+  identifies the default YAML that a launch would create. Explicit `--env` paths
+  must exist. `sbx-pi sbxenv-create` creates YAML in the current directory without launching.
+- `sandboxName`: the literal selected/default sandbox name, or `null` when Docker
+  must expand an expression. This is not evidence that a sandbox exists.
+- `sessionDirectory`: the host-backed directory passed to Pi and mounted by the adapter.
+- `overlayFile`: the path where launch or planning writes the private adapter.
+  Reporting it does not create the file or verify existing adapter contents.
+- `baseKitDirectory` and `baseKitVersion`: the launcher's Pi kit checkout and version.
+- `nativeArguments`: forwarded environment arguments and argument-file paths;
+  values/file contents are not expanded by this command.
+- `networkAllow`: supplemental allowed hosts only, **not** the complete effective
+  Docker allowlist or evidence that network access is approved.
+- `hostRpcAllow`, `hostRpcHandlers`, and `hostRpcHandlerCwd`: selected RPC permission
+  policy, configured command chains (including disabled methods), and their host
+  working directory. Commands are not executed and readiness is not tested.
+- `hostRpcPolicySource`: `SBX_PI_HOST_RPC_ALLOW`, the global TOML path, or
+  `built-in defaults`, identifying where the permission selection came from.
+
+The report omits internal fingerprints and bookkeeping. It does not merge native
+YAML, resolve environment expressions, expose actual memory/CPU limits, query live
+sandbox status, or inspect Pi settings. Use Docker for its configuration/state
+and Pi for agent settings. Environment arguments and handler command arguments
+can be sensitive; review the report before sharing it.
+
+### `plan-show`: native Docker preview with launcher additions
+
+Requires existing YAML. Prints the sandbox name (or notes that Docker must resolve
+it), session directory and ordered YAML layers to **stderr**. Then delegates to
+`sbx env plan` with those exact layers and forwarded environment arguments. Docker's
+**stdout and exit status** pass through unchanged, so output can be redirected
+without mixing in the launcher context.
+
+The final YAML layer adds the Pi kit, host-backed session mount, default identity
+when omitted, and optional supplemental network-policy kit. It is generated using
+the same code and paths as launch. To reproduce the plan with native `sbx`, pass
+all printed YAML paths in order and the same environment arguments.
+
+Planning can create/refresh private adapter and network-kit files outside the
+workspace. It never creates project YAML or session directories, applies or
+approves a Docker plan, executes lifecycle/RPC handlers, imports credentials, or
+starts Pi. It rejects `--recreate`, `--import-codex-auth`, Pi arguments and kit edits;
+`config-show` also rejects launch-only options and kit edits.
+
+Docker's plan is a **change preview**, not a complete effective-config dump or
+runtime monitor; unchanged/approved entries can be omitted. Workspace, kit, port,
+credential and resource changes take effect on recreation. Local kit contents and
+mutable references may change without a detectable plan difference. See Docker's
+[plan semantics](https://docs.docker.com/ai/sandboxes/configuration/environment-files/#review-an-environment-plan).
 
 ## Supplemental network permissions
 

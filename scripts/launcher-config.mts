@@ -8,13 +8,19 @@ import { fileURLToPath } from "node:url";
 import { parse, stringify } from "smol-toml";
 import {
   inspectEnvironment,
+  environmentOverlayFile,
   writeEnvironmentOverlay,
   saveEnvironment,
 } from "./launcher-environment.mts";
 import { isMethod } from "./host-rpc-protocol.mts";
 import { allowedMethods } from "./host-rpc-listener.mts";
 import { resolveHandlers } from "./host-rpc-handlers.mts";
-import type { AppliedConfig, Preferences, ResolvedConfig } from "./launcher-types.mts";
+import type {
+  AppliedConfig,
+  ConfigReport,
+  Preferences,
+  ResolvedConfig,
+} from "./launcher-types.mts";
 import { errorMessage, hasErrorCode, isObject } from "./runtime-validation.mts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -105,7 +111,13 @@ function hostRpcConfig(global: Partial<Preferences>, file: string) {
   const hostRpcAllow = [...allowedMethods(value, true)].join(",") || "off";
   const hostRpcHandlerCwd = fs.existsSync(file) ? path.dirname(file) : home;
   const hostRpcHandlers = resolveHandlers(global.host_rpc?.handlers, hostRpcHandlerCwd);
-  return { hostRpcAllow, hostRpcHandlerCwd, hostRpcHandlers };
+  const hostRpcPolicySource =
+    process.env.SBX_PI_HOST_RPC_ALLOW !== undefined
+      ? "SBX_PI_HOST_RPC_ALLOW"
+      : global.host_rpc?.allow !== undefined
+        ? file
+        : "built-in defaults";
+  return { hostRpcAllow, hostRpcPolicySource, hostRpcHandlerCwd, hostRpcHandlers };
 }
 
 function createAlias(args: string[]): void {
@@ -296,7 +308,10 @@ function resolve(args: string[], launch = false): ResolvedConfig {
     }
     return `./${relative.split(path.sep).join("/")}`;
   });
-  const { hostRpcAllow, hostRpcHandlerCwd, hostRpcHandlers } = hostRpcConfig(global, globalFile);
+  const { hostRpcAllow, hostRpcPolicySource, hostRpcHandlerCwd, hostRpcHandlers } = hostRpcConfig(
+    global,
+    globalFile,
+  );
   const suffix = execFileSync("git", ["hash-object", "--stdin"], {
     input: workspace,
     encoding: "utf8",
@@ -327,6 +342,7 @@ function resolve(args: string[], launch = false): ResolvedConfig {
   return {
     schemaVersion: 1,
     workspace,
+    sessionDirectory: path.join(home, "pi-sessions-backup", `${projectName}-${suffix}`),
     projectFile: projectFile ?? null,
     globalFile: fs.existsSync(globalFile) ? globalFile : null,
     kitsChanged,
@@ -335,6 +351,7 @@ function resolve(args: string[], launch = false): ResolvedConfig {
     networkAllow,
     baseKitDirectory: root,
     hostRpcAllow,
+    hostRpcPolicySource,
     hostRpcHandlers,
     hostRpcHandlerCwd,
     sandboxName,
@@ -347,6 +364,27 @@ function resolve(args: string[], launch = false): ResolvedConfig {
       "sandboxes",
       `${defaultSandboxName}-env-${hash(JSON.stringify(environmentFiles)).slice(0, 12)}.json`,
     ),
+  };
+}
+
+function configReport(config: ResolvedConfig): ConfigReport {
+  return {
+    projectDirectory: config.workspace,
+    projectFile: config.projectFile,
+    globalFile: config.globalFile,
+    sandboxName: config.sandboxName,
+    environmentFiles: config.environmentFiles,
+    missingEnvironmentFiles: config.environmentFiles.filter((file) => !fs.existsSync(file)),
+    overlayFile: environmentOverlayFile(config),
+    sessionDirectory: config.sessionDirectory,
+    nativeArguments: config.nativeArguments,
+    baseKitDirectory: config.baseKitDirectory,
+    baseKitVersion: config.baseKitVersion,
+    networkAllow: config.networkAllow,
+    hostRpcAllow: config.hostRpcAllow,
+    hostRpcPolicySource: config.hostRpcPolicySource,
+    hostRpcHandlers: config.hostRpcHandlers,
+    hostRpcHandlerCwd: config.hostRpcHandlerCwd,
   };
 }
 
@@ -389,15 +427,18 @@ try {
           config.sandboxName,
           config.hostRpcAllow,
           config.kitsChanged ? "1" : "0",
+          config.sessionDirectory,
         ].join("\0") + "\0",
       );
     } else if (command === "environment") {
-      const overlay = writeEnvironmentOverlay(
-        config,
-        path.join(path.dirname(config.stateFile), path.basename(config.stateFile, ".json")),
-        args[1],
-        args[2] || null,
-      );
+      for (const file of config.environmentFiles) {
+        if (!fs.existsSync(file)) {
+          throw new Error(
+            `Environment file not found: ${file}. Use sbx-pi sbxenv-create to create sbxenv.yaml in the current directory.`,
+          );
+        }
+      }
+      const overlay = writeEnvironmentOverlay(config, args[1] || null);
       process.stdout.write([...config.environmentFiles, overlay].join("\0") + "\0");
     } else if (command === "forget") {
       fs.rmSync(config.stateFile, { force: true });
@@ -420,29 +461,10 @@ try {
     }
   } else {
     const config = resolve(args, command === "launch");
-    if (command === "resolve" || command === "config-show" || command === "launch") {
+    if (command === "resolve" || command === "launch") {
       console.log(JSON.stringify(config, null, 2));
-    } else if (command === "status-show") {
-      const names = execFileSync("sbx", ["ls", "-q"], { encoding: "utf8" }).split(/\r?\n/);
-      console.log(
-        JSON.stringify(
-          {
-            sandbox: config.sandboxName,
-            projectDirectory: config.workspace,
-            status:
-              config.sandboxName === null
-                ? "unknown"
-                : names.includes(config.sandboxName)
-                  ? "exists"
-                  : "not-created",
-            managedBy: "sbx env",
-            environmentFiles: config.environmentFiles,
-            hint: "Use sbx-pi plan-show to inspect Docker's environment plan; creation-only changes require --recreate.",
-          },
-          null,
-          2,
-        ),
-      );
+    } else if (command === "config-show") {
+      console.log(JSON.stringify(configReport(config), null, 2));
     } else {
       throw new Error(`Unknown command: ${command}`);
     }

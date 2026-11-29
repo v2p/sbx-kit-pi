@@ -358,22 +358,38 @@ The skill supplies the safe staging, snapshot, approval and recovery procedure;
 it does **not** install the RPC tool, start a listener or grant host permission.
 It requires the [host commit setup](docs/host-rpc.md#host-git-commits) above.
 
-### Inspect configuration
+### Diagnose the launcher and preview Docker changes
+
+| Command | What it does | Value beyond Docker or Pi |
+| --- | --- | --- |
+| `sbx-pi config-show` | Prints launcher diagnostics as JSON: selected config files, missing YAML, sandbox name, session directory, private adapter path, Pi kit, supplemental hosts, and host RPC policy/handlers. | Explains **which project/configuration the launcher selected and what it adds**. Docker and Pi do not know these launcher-specific paths or host RPC policy. No Docker calls, file writes, or handler execution. |
+| `sbx-pi plan-show` | Prints sandbox/session identity and ordered YAML layer paths to stderr, then runs `sbx env plan`; Docker's stdout and exit status are preserved. | Previews **the same private Pi/session/network adapter used for launch**, which plain `sbx env plan sbxenv.yaml` would miss. Nothing is approved or applied, and Pi is not started. |
+| `sbx ls` | Docker's native sandbox listing. | Use Docker directly for runtime status; the launcher does not maintain a second status model. Use `config-show` to find the selected sandbox name. |
+
+For example:
 
 ```console
 sbx-pi config-show
-sbx-pi status-show
 sbx-pi plan-show
+sbx-pi plan-show --env ./sbxenv.yaml --env ./personal.yaml
+sbx ls
 ```
 
-`config-show` emits launcher configuration as JSON without invoking Docker.
-`status-show` emits JSON; native environments report `not-created`, `exists`, or
-`unknown` (for parameterized names), without claiming complete drift detection.
-`plan-show` delegates to `sbx env plan` with the same layers used for launch; it writes
-only the private launcher adapter, not session directories or sandbox resources.
-These commands accept configuration options. Neither `status-show` nor `plan-show` starts Pi.
-Docker's plan does not detect all changes inside local kits or mutable references;
-recreate explicitly when those change.
+`config-show` is **not** Docker's merged environment, actual resource limits, live
+sandbox status, or Pi settings. `projectDirectory` is the configuration directory,
+not necessarily the native workspace. `sandboxName: null` means Docker must resolve
+an environment expression. `overlayFile` is the adapter's intended path, not proof
+it already exists. Missing default YAML is reported without creating it; use
+`sbx-pi sbxenv-create` to create a file in the current directory.
+
+Both launcher commands accept configuration-selection options but reject kit edits
+and launch-only options. `plan-show` requires existing YAML and may refresh only
+private adapter/network-kit files outside the workspace; it does not create session
+directories or run lifecycle/RPC handlers. The plan shows changes, not a full
+configuration dump: unchanged settings can be omitted. Resource, workspace, kit,
+port, and credential changes need recreation to take effect. Docker's plan does
+not detect all changes inside local kits or mutable references; recreate explicitly
+when those change. See [configuration details](docs/configuration.md#launcher-diagnostics-and-docker-plans).
 
 Copyable TOML examples are in [`examples/config/`](examples/config/).
 

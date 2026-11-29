@@ -47,7 +47,7 @@ function complete(args: string[]): Completion {
   if (previous[0] === "test-rpc") {
     return ["words", previous.length === 1 ? ["git-commit"] : []];
   }
-  if (["config-show", "alias-set", "status-show", "plan-show"].includes(previous[0])) {
+  if (["config-show", "alias-set", "plan-show"].includes(previous[0])) {
     mode = previous.shift()!;
   }
 
@@ -100,7 +100,6 @@ function complete(args: string[]): Completion {
           "config-show",
           "sbxenv-create",
           "alias-set",
-          "status-show",
           "plan-show",
           "completion",
           "test-rpc",

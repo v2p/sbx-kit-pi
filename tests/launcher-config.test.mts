@@ -1,6 +1,6 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
-import type { Preferences, ResolvedConfig, ConfigStatus } from "../scripts/launcher-types.mts";
+import type { Preferences, ConfigReport } from "../scripts/launcher-types.mts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,6 +48,10 @@ fs.appendFileSync(process.env.MOCK_LOG, JSON.stringify(args) + '\\n');
 if (args[0] === 'ls') {
   if (fs.existsSync(process.env.MOCK_STATE)) console.log(fs.readFileSync(process.env.MOCK_STATE, 'utf8'));
 } else if (args[0] === 'env') {
+  if (args[1] === 'plan') {
+    process.stdout.write(process.env.MOCK_PLAN_OUTPUT || '');
+    process.exit(Number(process.env.MOCK_PLAN_STATUS || 0));
+  }
   if (args[1] === 'rm') fs.rmSync(process.env.MOCK_STATE, { force: true });
   if (args[1] === 'run') {
     if (process.env.MOCK_FAIL) process.exit(1);
@@ -77,13 +81,8 @@ if (args[0] === 'ls') {
       env: { ...env, ...overrides },
       encoding: "utf8",
     });
-  const show = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}): ResolvedConfig => {
+  const show = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}): ConfigReport => {
     const result = run(["config-show", ...args], overrides);
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
-  const status = (): ConfigStatus => {
-    const result = run(["status-show"]);
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -93,8 +92,44 @@ if (args[0] === 'ls') {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
-  return { dir, workspace, subdir, manifest, global, env, run, show, status, calls };
+  return { dir, workspace, subdir, manifest, global, env, run, show, calls };
 }
+
+test("config-show diagnoses launcher paths without Docker or writes and matches the launch adapter", (t) => {
+  const f = fixture(t);
+  const report = f.show();
+  const file = path.join(f.subdir, "sbxenv.yaml");
+  assert.equal(report.projectDirectory, f.subdir);
+  assert.equal(report.projectFile, null);
+  assert.equal(report.globalFile, null);
+  assert.deepEqual(report.environmentFiles, [file]);
+  assert.deepEqual(report.missingEnvironmentFiles, [file]);
+  assert.equal(report.baseKitDirectory, root);
+  assert.match(report.sandboxName!, /^pi-openai-codex-nested-/);
+  assert.ok(report.sessionDirectory.startsWith(path.join(f.env.HOME, "pi-sessions-backup")));
+  assert.ok(report.overlayFile.startsWith(f.env.XDG_STATE_HOME));
+  assert.equal(report.hostRpcPolicySource, "built-in defaults");
+  for (const internal of ["stateFile", "fingerprint", "baseKitFingerprint", "kitsChanged"]) {
+    assert.equal(Object.hasOwn(report, internal), false);
+  }
+  assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
+  assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
+  assert.deepEqual(fs.readdirSync(f.env.HOME), []);
+  assert.deepEqual(fs.readdirSync(f.subdir), []);
+
+  assert.equal(f.run(["sbxenv-create"]).status, 0);
+  assert.deepEqual(f.show().missingEnvironmentFiles, []);
+  const launched = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
+  assert.equal(launched.status, 0, launched.stderr);
+  const provision = f.calls().find((call) => call[0] === "env" && call[1] === "run");
+  assert.ok(provision);
+  assert.equal(provision[3], report.overlayFile);
+  const overlay = parseYaml(fs.readFileSync(report.overlayFile, "utf8"));
+  assert.equal(overlay.additionalWorkspaces[0].path, report.sessionDirectory);
+  const attach = f.calls().find((call) => call[0] === "env" && call[1] === "exec");
+  assert.ok(attach);
+  assert.equal(attach[attach.indexOf("--session-dir") + 1], report.sessionDirectory);
+});
 
 test("host RPC policy is global-only with per-launch environment overrides", (t) => {
   const f = fixture(t);
@@ -102,6 +137,11 @@ test("host RPC policy is global-only with per-launch environment overrides", (t)
   assert.equal(f.show([], { SBX_PI_HOST_RPC_ALLOW: "git.commit" }).hostRpcAllow, "git.commit");
   fs.writeFileSync(f.global, 'schema_version = 1\n[host_rpc]\nallow = ["git.commit"]\n');
   assert.equal(f.show().hostRpcAllow, "git.commit");
+  assert.equal(f.show().hostRpcPolicySource, f.global);
+  assert.equal(
+    f.show([], { SBX_PI_HOST_RPC_ALLOW: "off" }).hostRpcPolicySource,
+    "SBX_PI_HOST_RPC_ALLOW",
+  );
   fs.writeFileSync(f.global, 'schema_version = 1\n[host_rpc]\nallow = ["network.request"]\n');
   assert.equal(f.show().hostRpcAllow, "network.request");
   assert.equal(
@@ -417,7 +457,6 @@ test("first launch saves a native environment; later launches reuse it without r
     false,
   );
   assert.deepEqual(f.calls().at(-1)?.slice(-1), ["--continue"]);
-  assert.equal(f.status().status, "exists");
 });
 
 test("launch expands aliases and saves portable kit references for subsequent launches", (t) => {
@@ -533,10 +572,11 @@ test("launch rejects invalid kit references before creating configuration or inv
 test("inspection never creates project configuration and rejects mutation options", (t) => {
   const f = fixture(t);
   const file = path.join(f.subdir, "sbxenv.yaml");
-  assert.equal(f.show().workspace, f.subdir);
-  assert.equal(f.status().status, "not-created");
-  assert.equal(f.run(["plan-show"]).status, 2);
-  for (const command of [["config-show"], ["status-show"], ["plan-show"]]) {
+  assert.equal(f.show().projectDirectory, f.subdir);
+  const missing = f.run(["plan-show"]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /Environment file not found:.*sbxenv.yaml.*sbxenv-create/);
+  for (const command of [["config-show"], ["plan-show"]]) {
     for (const option of [["--kit", "tools"], ["--no-kits"]]) {
       const result = f.run([...command, ...option]);
       assert.equal(result.status, 2);
@@ -546,7 +586,13 @@ test("inspection never creates project configuration and rejects mutation option
   assert.equal(fs.existsSync(file), false);
   assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
   assert.equal(fs.existsSync(path.join(f.env.HOME, "pi-sessions-backup")), false);
-  assert.deepEqual(f.calls(), [["ls", "-q"]]);
+  assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
+  for (const args of [["--recreate"], ["--import-codex-auth"], ["--", "prompt"]]) {
+    const result = f.run(["plan-show", ...args]);
+    assert.equal(result.status, 2);
+  }
+  assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
+  assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
 });
 
 test("installed user command resolves configuration from a different project", (t) => {
@@ -565,7 +611,7 @@ test("installed user command resolves configuration from a different project", (
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).workspace, f.workspace);
+  assert.equal(JSON.parse(result.stdout).projectDirectory, f.workspace);
   const uninstall = spawnSync("make", ["uninstall", `BINDIR=${bindir}`], {
     cwd: root,
     env: f.env,
@@ -578,8 +624,8 @@ test("installed user command resolves configuration from a different project", (
 test("kit edits use the discovered project root, resolving CLI paths from the invocation directory", (t) => {
   const f = fixture(t);
   fs.writeFileSync(f.manifest, "schema_version = 1\n");
-  assert.equal(f.show().workspace, f.workspace);
-  assert.equal(f.show(["--config", "../sbx-pi.toml"]).workspace, f.workspace);
+  assert.equal(f.show().projectDirectory, f.workspace);
+  assert.equal(f.show(["--config", "../sbx-pi.toml"]).projectDirectory, f.workspace);
   const result = f.run(["--kit", "./tools"], { SBX_PI_HOST_RPC_ALLOW: "off" });
   assert.equal(result.status, 0, result.stderr);
   const file = path.join(f.workspace, "sbxenv.yaml");
@@ -779,7 +825,7 @@ lifecycle:
   fs.writeFileSync(f.manifest, "schema_version = 1");
   const config = f.show();
   assert.equal(config.sandboxName, "native-project");
-  assert.equal(config.workspace, f.workspace);
+  assert.equal(config.projectDirectory, f.workspace);
   assert.deepEqual(config.environmentFiles, [environment]);
   assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
   const result = f.run(["--continue", "prompt with spaces"]);
@@ -809,7 +855,6 @@ lifecycle:
     false,
   );
   assert.equal(fs.readFileSync(environment, "utf8"), source);
-  assert.equal(f.status().status, "exists");
   const second = f.run();
   assert.equal(second.status, 0, second.stderr);
   const lastProvision = f
@@ -866,8 +911,17 @@ test("explicit native layers and arguments are passed to Docker without local ex
 test("plan-show delegates to Docker without starting Pi or creating session directories", (t) => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.workspace, "sbxenv.yaml"), 'schemaVersion: "1"\n');
-  const result = f.run(["plan-show"]);
+  const report = f.show();
+  const result = f.run(["plan-show"], { MOCK_PLAN_OUTPUT: "Docker's native plan\n" });
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "Docker's native plan\n");
+  assert.ok(result.stderr.includes(`Sandbox name: ${report.sandboxName}`));
+  assert.ok(result.stderr.includes(`Session directory: ${report.sessionDirectory}`));
+  assert.ok(result.stderr.includes(report.environmentFiles[0]));
+  assert.ok(result.stderr.includes(report.overlayFile));
+  assert.match(result.stderr, /in merge order/);
+  assert.match(result.stderr, /no changes will be applied/);
+  assert.match(result.stderr, /require recreation/);
   assert.equal(fs.existsSync(path.join(f.env.HOME, "pi-sessions-backup")), false);
   assert.equal(fs.existsSync(f.env.MOCK_STATE), false);
   assert.deepEqual(
@@ -878,6 +932,45 @@ test("plan-show delegates to Docker without starting Pi or creating session dire
   assert.equal(overlay.workspace, undefined, "native workspace omission must remain mountless");
   assert.match(overlay.name, /^pi-openai-codex-project-/);
   assert.equal(overlay.agent, path.basename(root));
+});
+
+test("plan-show preserves native output, failures and ordered layers for parameterized environments", (t) => {
+  const f = fixture(t);
+  const base = path.join(f.workspace, "base.yaml");
+  const local = path.join(f.workspace, "local.yaml");
+  fs.writeFileSync(base, 'schemaVersion: "1"\nname: "${{ env.args.name }}"\n');
+  fs.writeFileSync(local, "sandboxOptions: {memory: 2g}\n");
+  const args = [
+    "--env",
+    "../base.yaml",
+    "--env",
+    "../local.yaml",
+    "--env-arg",
+    "name=example",
+    "--allow-host",
+    "api.github.com",
+  ];
+  const report = f.show(args);
+  const result = f.run(["plan-show", ...args], {
+    MOCK_PLAN_OUTPUT: "native validation failure\n",
+    MOCK_PLAN_STATUS: "27",
+  });
+  assert.equal(result.status, 27, result.stderr);
+  assert.equal(result.stdout, "native validation failure\n");
+  assert.match(result.stderr, /Sandbox name: resolved by Docker/);
+  assert.ok(result.stderr.indexOf(base) < result.stderr.indexOf(local));
+  assert.ok(result.stderr.indexOf(local) < result.stderr.indexOf(report.overlayFile));
+  assert.deepEqual(f.calls(), [
+    ["env", "plan", base, local, report.overlayFile, "--env-arg", "name=example"],
+  ]);
+  const overlay = parseYaml(fs.readFileSync(report.overlayFile, "utf8"));
+  assert.equal(overlay.name, undefined);
+  assert.equal(overlay.additionalWorkspaces[0].path, report.sessionDirectory);
+  const network = parseYaml(
+    fs.readFileSync(path.join(overlay.kits[1], "network-policy.yaml"), "utf8"),
+  );
+  assert.deepEqual(network.capabilities[0].config.runtime.allow, ["api.github.com"]);
+  assert.equal(fs.existsSync(report.sessionDirectory), false);
 });
 
 test("native recreation delegates resource cleanup and does not attach after provisioning fails", (t) => {
@@ -982,7 +1075,6 @@ test("native Codex import mounts only a temporary private copy and is creation-o
   assert.equal(failed.status, 1);
   assert.equal(fs.existsSync(path.join(mounts[1].path, "codex-auth.json")), false);
   assert.equal(fs.readFileSync(path.join(codexHome, "auth.json"), "utf8"), auth);
-  assert.equal(fs.existsSync(f.show().stateFile), false);
 });
 
 test("projects reject TOML kits and unsupported agents before Docker without rewriting files", (t) => {

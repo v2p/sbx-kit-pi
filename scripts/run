@@ -4,7 +4,6 @@ set -euo pipefail
 usage() {
   printf '%s\n' \
     'Usage: sbx-pi [OPTIONS] [--] [PI_ARGS...]' \
-    '       sbx-pi status-show [OPTIONS]' \
     '       sbx-pi plan-show [OPTIONS]' \
     '       sbx-pi config-show [OPTIONS]' \
     '       sbx-pi sbxenv-create' \
@@ -30,7 +29,11 @@ usage() {
     'sbxenv-create writes a minimal sbxenv.yaml in the current directory without launching.' \
     'It defaults to 2g memory and refuses to overwrite an existing file.' \
     'test-rpc git-commit tests host approval/signing without creating a repository commit.' \
-    'status-show, plan-show, and config-show are read-only; they do not accept kit edits.' \
+    'config-show prints launcher paths, sandbox identity, session storage and host RPC policy as JSON.' \
+    'It does not call Docker or show merged resource limits, runtime status, or Pi settings.' \
+    'plan-show previews Docker changes with the same private Pi/session/network layer as launch.' \
+    'It may refresh private adapter files, but never applies the plan or starts Pi.' \
+    'Both reject kit edits; use sbx ls for sandbox status.' \
     'Launcher options must precede Pi arguments; use -- to pass Pi --help.' \
     '' \
     'Examples:' \
@@ -40,7 +43,7 @@ usage() {
 }
 
 if [[ ${1:-} == -h || ${1:-} == --help ]] ||
-   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == status-show || ${1:-} == plan-show || ${1:-} == sbxenv-create || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
+   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == plan-show || ${1:-} == sbxenv-create || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
    [[ ${1:-} == test-rpc && ${2:-} == git-commit && ( ${3:-} == -h || ${3:-} == --help ) ]]; then
   usage
   exit 0
@@ -99,7 +102,7 @@ cleanup_host_state() {
 }
 trap cleanup_host_state EXIT
 
-if [[ ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == status-show || ${1:-} == plan-show ]]; then
+if [[ ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == plan-show ]]; then
   config_command=$1
   shift
 fi
@@ -201,9 +204,8 @@ workspace=${resolved[0]}
 sandbox_name=${resolved[1]}
 host_rpc_allow=${resolved[2]}
 kits_changed=${resolved[3]}
-project_name=$(basename "$workspace")
 workspace_hash=$(printf '%s' "$workspace" | git hash-object --stdin)
-session_dir="$HOME/pi-sessions-backup/${project_name}-${workspace_hash:0:12}"
+session_dir=${resolved[4]}
 cd "$workspace"
 skills_dir="$session_dir/skills"
 
@@ -212,8 +214,17 @@ if [[ $config_command == plan-show ]]; then
     printf '%s\n' 'plan-show requires sbxenv.yaml and accepts only configuration options' >&2
     exit 2
   fi
-  node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" "$session_dir" > "$protocol_file"
+  node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" > "$protocol_file"
   mapfile -d '' -t environment_paths < "$protocol_file"
+  {
+    printf 'Sandbox name: %s\n' "${sandbox_name:-resolved by Docker from environment arguments}"
+    printf 'Session directory: %s\n' "$session_dir"
+    printf '%s\n' 'Environment layers (in merge order; the last is the private Pi/session/network adapter):'
+    printf '  %s\n' "${environment_paths[@]}"
+    printf '%s\n' \
+      'Docker plan follows; no changes will be applied.' \
+      'Resource, workspace, kit, port, and credential changes require recreation to take effect.'
+  } >&2
   sbx env plan "${environment_paths[@]}" "${native_args[@]}"
   exit
 fi
@@ -298,7 +309,7 @@ fi
 
 # Native YAML owns sandbox resources and approvals. This adapter only adds
 # the Pi kit and its host persistence; do not translate YAML into sbx flags.
-node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" "$session_dir" "$import_dir" > "$protocol_file"
+node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" "$import_dir" > "$protocol_file"
 mapfile -d '' -t environment_paths < "$protocol_file"
 if (( recreate_existing )) && { (( sandbox_exists )) || [[ -z $sandbox_name ]]; }; then
   sbx env rm "${environment_paths[@]}" "${native_args[@]}" --force
