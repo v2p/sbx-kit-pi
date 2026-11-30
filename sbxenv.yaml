@@ -3,3 +3,5 @@ schemaVersion: "1"
 agent: sbx-kit-pi
 workspace: .
 kits: []
+sandboxOptions:
+  memory: 2g
