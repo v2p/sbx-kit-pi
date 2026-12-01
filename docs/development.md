@@ -129,15 +129,27 @@ sandbox-local changes; save them first. See the [recreation workflow](../README.
 The image installs `runtime/` with `npm ci --omit=dev --ignore-scripts` and audits
 that installation too. Keep these gates; do not use `npm audit fix --force`.
 
-The root manifest overrides `minimatch` to **11.0.3** for
-[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)
-in development tooling. The override crosses a major version; lint and tests run
-against it. Review it when updating the tooling.
+The root and runtime manifests carry the same security overrides:
 
-The image's `pi` command points at modular `dist/cli.js`. Smoke tests check the
-entrypoint, model globs, compressed HTTP through Pi's dispatcher, and extension
-and skill loading. Auditing only the host production packages is insufficient:
-Pi is a dev dependency here but runs in the image.
+- `cross-spawn` **7.1.2** fixes Windows batch-command injection
+  ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)).
+- `minimatch` **11.0.10** fixes excessive wildcard compilation, incorrect literal
+  escaping, and unbounded pattern-cache retention
+  ([GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw),
+  [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4),
+  [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75)).
+
+Pi 1.7.0 pins affected versions, so refreshing lockfiles alone does not replace
+them. Keep these overrides aligned and regenerate both lockfiles when changing
+them. Review them when updating Pi or the development tooling; the Minimatch
+override crosses a major version for some tooling dependencies, so run lint and
+tests against it.
+
+The image's `pi` command points at modular `dist/cli.js`, not its prebuilt bundle.
+Smoke tests verify the patched versions actually resolved by Pi and MCP, process
+spawning, an MCP stdio round trip, model globs, compressed HTTP through Pi's
+dispatcher, and extension and skill loading. Auditing only the host production
+packages is insufficient: Pi is a dev dependency here but runs in the image.
 
 ## Code style
 

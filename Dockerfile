@@ -13,7 +13,8 @@ ENTRYPOINT ["/opt/sbx-kit-pi/scripts/container-entrypoint"]
 CMD []
 
 COPY --chown=1000:1000 runtime/package.json runtime/package-lock.json /opt/sbx-kit-pi/runtime/
-# Install the audited production lockfile and run Pi's modular CLI.
+# Apply the runtime manifest's security overrides through its audited lockfile.
+# Run modular JS so prebuilt bundled copies cannot bypass those overrides.
 RUN npm ci --prefix /opt/sbx-kit-pi/runtime --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm audit --prefix /opt/sbx-kit-pi/runtime --omit=dev --audit-level=moderate \
     && node -e 'const fs = require("node:fs"); const file = "/opt/sbx-kit-pi/runtime/node_modules/@earendil-works/pi-coding-agent/package.json"; const pkg = JSON.parse(fs.readFileSync(file)); pkg.bin.pi = "dist/cli.js"; pkg.exports["./rpc-entry"].import = "./dist/rpc-entry.js"; fs.writeFileSync(file, JSON.stringify(pkg, null, 2));' \

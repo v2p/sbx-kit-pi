@@ -4,5 +4,9 @@
   "type": "module",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10"
   }
 }

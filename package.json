@@ -26,7 +26,8 @@
     "typescript-eslint": "8.71.0"
   },
   "overrides": {
-    "minimatch": "11.0.3"
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10"
   },
   "engines": {
     "node": ">=22.19.0"
