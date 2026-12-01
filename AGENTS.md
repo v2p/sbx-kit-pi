@@ -8,7 +8,7 @@ This repository is `sbx-kit-pi`: a Docker Sandbox kit that launches the Pi codin
 - `Dockerfile` builds the custom sandbox image with Pi and bundled extensions under `/opt/sbx-kit-pi/extensions/`, runtime safety environment, and the `scripts/container-entrypoint` launch command. The entrypoint owns the provider, model, and extension defaults.
 - `runtime/package.json` and its lockfile define the image's production Pi install. Keep its Pi version aligned with the root development package; the image uses modular `dist/cli.js`, not the prebuilt bundle.
 - `scripts/run` is the host launcher. It derives a workspace-specific sandbox/session name and runs or attaches via `sbx run`; Docker Sandbox pulls the published custom image.
-- `extensions/agents-postprocessor.ts` and `extensions/agents-classifier-output.ts` implement preprocessing for Docker Sandbox-generated `AGENTS.md` files and generated skills.
+- `extensions/agents-postprocessor.ts` preprocesses Docker Sandbox-generated `AGENTS.md` files into slim guidance and skills using an isolated, in-process request through the active session's model registry.
 - `tests/spec.test.mts` contains static tests for the kit contract.
 - `Makefile` is intentionally limited to building/publishing the image and installing/uninstalling the optional user command.
 

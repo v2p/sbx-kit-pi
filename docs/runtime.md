@@ -66,16 +66,21 @@ require an updated image and sandbox recreation, which deletes sandbox-local dat
 
 The image bundles extensions under `/opt/sbx-kit-pi/extensions/` and loads them
 at startup. The instruction processor handles Docker Sandbox-generated ancestor
-`AGENTS.md` files during `session_start`. When the source hash changes, it starts
-an isolated Pi subprocess to classify every source line:
+`AGENTS.md` files during `session_start`. When the source hash changes, it makes
+an isolated, in-process request through the active session's model registry to
+classify every source line, reusing the selected model and configured provider
+authentication:
 
 - **Always:** required sandbox reasoning or prevention of high-impact/recurrent mistakes.
 - **On demand:** operational guidance moved verbatim, by line range, to an Agent Skill.
 - **Drop:** generic guidance or repository-discoverable facts.
 
-The child has context files, skills, normal extensions, and built-in tools
-disabled; it can only submit a structured classification. Missing, overlapping,
-out-of-range, or invalid classifications are rejected before anything is written.
+The request contains only the classification prompt, numbered source, and a
+structured submission schema—not conversation history, context files, skills,
+or normal tools. No agent tools execute, and classification is not added to the
+conversation. Provider continuation state is kept separate from the main session.
+Missing, multiple, truncated, overlapping, out-of-range, or invalid submissions
+are rejected before anything is written.
 
 Generated skills live in the project session directory's `skills/` folder and
 are exposed during startup through `resources_discover`. Original/processed
@@ -86,8 +91,12 @@ SHA-256 hashes, the private source backup, and validated classification live at:
 ```
 
 When the file matches the processed hash, no model call is made; missing skills
-are regenerated from cache. Changed source is classified again. Authentication,
-model, or validation failures are reported and leave the current file unchanged.
+are regenerated from cache. Changed source is classified again. Without a selected,
+authenticated model, processing waits and retries on model selection or before
+the next agent run. Authentication, model, or validation failures are reported
+and leave the current file unchanged. Cancellation or session shutdown aborts the
+request without applying its result; edits made while classification is running
+are not overwritten.
 
 To pick up extension changes, rebuild the image and recreate the sandbox.
 Repeating OAuth login is unnecessary unless Pi reports missing authentication.

@@ -32,7 +32,6 @@ RUN printf '\n. /opt/sbx-kit-pi/scripts/node-environment\n' | sudo tee -a /etc/s
 
 RUN chmod 0644 /opt/sbx-kit-pi/scripts/node-environment \
         /opt/sbx-kit-pi/extensions/agents-postprocessor.ts \
-        /opt/sbx-kit-pi/extensions/agents-classifier-output.ts \
         /opt/sbx-kit-pi/extensions/host-rpc.ts \
         /opt/sbx-kit-pi/extensions/token-usage.ts \
     && chmod 0755 /opt/sbx-kit-pi/scripts/container-entrypoint /opt/sbx-kit-pi/scripts/import-codex-auth.mts

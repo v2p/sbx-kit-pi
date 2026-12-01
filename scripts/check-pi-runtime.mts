@@ -36,12 +36,9 @@ for (const [pattern, expected] of [
 assert.equal(resolveModelScopeFromModels(["missing/*"], models).diagnostics[0].code, "no-match");
 
 const { loadExtensions } = await import(moduleUrl("core/extensions/loader.js"));
-const extensionPaths = [
-  "agents-postprocessor",
-  "agents-classifier-output",
-  "host-rpc",
-  "token-usage",
-].map((name) => fileURLToPath(new URL(`../extensions/${name}.ts`, import.meta.url)));
+const extensionPaths = ["agents-postprocessor", "host-rpc", "token-usage"].map((name) =>
+  fileURLToPath(new URL(`../extensions/${name}.ts`, import.meta.url)),
+);
 const loaded = await loadExtensions(extensionPaths, process.cwd());
 assert.deepEqual(loaded.errors, []);
 assert.equal(loaded.extensions.length, extensionPaths.length);

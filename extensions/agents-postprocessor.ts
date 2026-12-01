@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 
 const CLASSIFIER_PROMPT = `For every instruction in the source, classify it as:
 
@@ -39,16 +39,42 @@ networking procedures together and related Git/GitHub/workspace procedures toget
 Use one concise sentence for each skill description, focused on when to load it.
 Submit only line ranges through submit_agents_classification, then stop.`;
 
-interface Range {
-  startLine: number;
-  endLine: number;
-}
+const RangeSchema = Type.Object({
+  startLine: Type.Integer({ minimum: 1 }),
+  endLine: Type.Integer({ minimum: 1 }),
+});
+type Range = Static<typeof RangeSchema>;
 
-interface Classification {
-  always: Range[];
-  onDemand: Array<{ name: string; description: string; ranges: Range[] }>;
-  drop: Array<{ reason: string; ranges: Range[] }>;
-}
+const ClassificationSchema = Type.Object({
+  always: Type.Array(RangeSchema, { description: "Source line ranges classified as ALWAYS" }),
+  onDemand: Type.Array(
+    Type.Object({
+      name: Type.String({
+        description: "Agent Skill name using lowercase letters, digits, and hyphens",
+      }),
+      description: Type.String({
+        description: "What the skill contains and exactly when it must be loaded",
+      }),
+      ranges: Type.Array(RangeSchema, { minItems: 1 }),
+    }),
+  ),
+  drop: Type.Array(
+    Type.Object({
+      reason: Type.String({
+        description: "Why these instructions are generic or repository-discoverable",
+      }),
+      ranges: Type.Array(RangeSchema, { minItems: 1 }),
+    }),
+  ),
+});
+type Classification = Static<typeof ClassificationSchema>;
+
+const classifierTool = {
+  name: "submit_agents_classification",
+  description:
+    "Submit the final, exhaustive line-range classification. Every source line must occur exactly once across ALWAYS, ON_DEMAND, and DROP. Call this tool as the final action.",
+  parameters: ClassificationSchema,
+};
 
 interface ClassifiedSource extends Classification {
   lines: string[];
@@ -128,7 +154,10 @@ function validateRange(range: Range, lineCount: number, coverage: number[]): voi
   }
 }
 
-function validateClassification(source: string, classification: Classification): ClassifiedSource {
+function validateClassification(source: string, classification: unknown): ClassifiedSource {
+  if (!Value.Check(ClassificationSchema, classification)) {
+    throw new Error("invalid classification schema");
+  }
   const lines = source.split("\n");
   const coverage = new Array(lines.length).fill(0);
   const names = new Set<string>();
@@ -213,7 +242,7 @@ function loadCache(
   }
   const classified = validateClassification(
     source,
-    JSON.parse(fs.readFileSync(files.classification, "utf8")) as Classification,
+    JSON.parse(fs.readFileSync(files.classification, "utf8")),
   );
   const generated = render(classified);
   writeSkills(skillsDirectory, generated.skills);
@@ -236,7 +265,7 @@ function applyClassification(
   agentsFile: string,
   skillsDirectory: string,
   source: string,
-  classification: Classification,
+  classification: unknown,
 ): { source: string; slim: string } {
   const generated = render(validateClassification(source, classification));
   const files = statePaths(agentsFile);
@@ -252,16 +281,6 @@ function applyClassification(
   return { source, slim: generated.slim };
 }
 
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const currentScript = process.argv[1];
-  if (currentScript && !currentScript.startsWith("/$bunfs/root/") && fs.existsSync(currentScript)) {
-    return { command: process.execPath, args: [currentScript, ...args] };
-  }
-  return /^(node|bun)(\.exe)?$/.test(path.basename(process.execPath).toLowerCase())
-    ? { command: "pi", args }
-    : { command: process.execPath, args };
-}
-
 function numberedSource(source: string): string {
   return source
     .split("\n")
@@ -269,94 +288,54 @@ function numberedSource(source: string): string {
     .join("\n");
 }
 
-function selectedModel(model: { provider?: string; id?: string } | undefined): string | undefined {
-  if (!model?.provider || !model?.id) {
-    return undefined;
+async function classify(
+  source: string,
+  model: NonNullable<ExtensionContext["model"]>,
+  modelRegistry: ExtensionContext["modelRegistry"],
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await modelRegistry
+    .streamSimple(
+      model,
+      {
+        systemPrompt: CLASSIFIER_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `Classify this AGENTS.md source:\n\n${numberedSource(source)}`,
+              },
+            ],
+            timestamp: Date.now(),
+          },
+        ],
+        tools: [classifierTool],
+      },
+      {
+        reasoning: "max",
+        signal,
+        cacheRetention: "none",
+        // Keep provider continuation state separate from the conversation.
+        sessionId: randomUUID(),
+        disableContinuation: true,
+      },
+    )
+    .result();
+  signal.throwIfAborted();
+  if (response.stopReason !== "toolUse") {
+    throw new Error(
+      response.errorMessage ||
+        `classifier stopped with ${response.stopReason} without a complete submission`,
+    );
   }
-  if (model.provider === "unknown" || model.id === "unknown") {
-    return undefined;
+  const calls = response.content.filter((block) => block.type === "toolCall");
+  if (calls.length !== 1 || calls[0].name !== classifierTool.name) {
+    throw new Error(`classifier must return exactly one ${classifierTool.name} call`);
   }
-  return `${model.provider}/${model.id}`;
-}
-
-async function classify(source: string, cwd: string, model?: string): Promise<Classification> {
-  const temporary = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-agents-classifier-"));
-  const promptFile = path.join(temporary, "SYSTEM.md");
-  await fs.promises.writeFile(promptFile, CLASSIFIER_PROMPT, { mode: 0o600 });
-  const classifierExtension = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "agents-classifier-output.ts",
-  );
-  const args = [
-    "--mode",
-    "json",
-    "--print",
-    "--no-session",
-    "--no-context-files",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-extensions",
-    "--no-builtin-tools",
-    "--extension",
-    classifierExtension,
-    "--tools",
-    "submit_agents_classification",
-    "--system-prompt",
-    promptFile,
-    "--thinking",
-    "max",
-  ];
-  if (model) {
-    args.push("--model", model);
-  }
-  args.push(`Classify this AGENTS.md source:\n\n${numberedSource(source)}`);
-
-  try {
-    return await new Promise<Classification>((resolve, reject) => {
-      const invocation = getPiInvocation(args);
-      const child = spawn(invocation.command, invocation.args, {
-        cwd,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let buffer = "";
-      let stderr = "";
-      let result: Classification | undefined;
-      const consume = (record: string) => {
-        if (!record.trim()) {
-          return;
-        }
-        const event = JSON.parse(record);
-        if (event.message?.toolName === "submit_agents_classification") {
-          result = event.message.details;
-        }
-      };
-      child.stdout.on("data", (chunk) => {
-        buffer += chunk.toString();
-        const records = buffer.split("\n");
-        buffer = records.pop() ?? "";
-        for (const record of records) {
-          consume(record);
-        }
-      });
-      child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
-      child.on("error", reject);
-      child.on("close", (code) => {
-        if (buffer.trim()) {
-          consume(buffer);
-        }
-        if (code !== 0) {
-          reject(new Error(`classifier exited ${code}: ${stderr.trim()}`));
-        } else if (!result) {
-          reject(new Error(`classifier returned no structured result: ${stderr.trim()}`));
-        } else {
-          resolve(result);
-        }
-      });
-    });
-  } finally {
-    await fs.promises.rm(temporary, { recursive: true, force: true });
-  }
+  // This is a data submission, not an executable agent tool.
+  return calls[0].arguments;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -366,6 +345,7 @@ export default function (pi: ExtensionAPI) {
   let replacement: { source: string; slim: string } | undefined;
   let pending: Promise<{ source: string; slim: string } | undefined> | undefined;
   let authNoticeShown = false;
+  const lifecycle = new AbortController();
 
   const notifyError = (ctx: ExtensionContext, error: unknown) => {
     const message = `AGENTS.md classification failed: ${(error as Error).message}`;
@@ -388,11 +368,11 @@ export default function (pi: ExtensionAPI) {
       return cached;
     }
 
-    const model = selectedModel(ctx.model);
-    if (!model) {
+    const model = ctx.model;
+    if (!model?.provider || !model.id || model.provider === "unknown" || model.id === "unknown") {
       return undefined;
     }
-    if (!ctx.modelRegistry.getProviderAuthStatus(ctx.model!.provider).configured) {
+    if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
       if (!authNoticeShown) {
         ctx.ui.notify(
           "Docker Sandbox AGENTS.md classification will run after /login openai-codex and model selection.",
@@ -403,25 +383,30 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
+    const current = fs.readFileSync(agentsFile, "utf8");
     const source = sourceToClassify(agentsFile);
+    const signal = AbortSignal.any([lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
     ctx.ui.notify("Classifying Docker Sandbox AGENTS.md with Pi… this can take a minute.", "info");
     const progress = setTimeout(() => {
       ctx.ui.notify("Still classifying Docker Sandbox AGENTS.md…", "info");
     }, 30_000);
     try {
-      replacement = applyClassification(
-        agentsFile,
-        skillsDirectory,
-        source,
-        await classify(source, ctx.cwd, model),
-      );
+      signal.throwIfAborted();
+      const classification = await classify(source, model, ctx.modelRegistry, signal);
+      if (fs.readFileSync(agentsFile, "utf8") !== current) {
+        throw new Error("AGENTS.md changed during classification; retry on the next prompt");
+      }
+      replacement = applyClassification(agentsFile, skillsDirectory, source, classification);
       ctx.ui.notify(
         "Docker Sandbox AGENTS.md classification complete; guidance moved to on-demand skills.",
         "info",
       );
       return replacement;
     } catch (error) {
-      if (/No API key found for the selected model/.test((error as Error).message)) {
+      if (signal.aborted) {
+        return undefined;
+      }
+      if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
         ctx.ui.notify(
           "Docker Sandbox AGENTS.md classification will run after /login openai-codex and model selection.",
           "info",
@@ -463,6 +448,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  pi.on("session_shutdown", () => lifecycle.abort());
   pi.on("resources_discover", () => ({ skillPaths: [skillsDirectory] }));
   pi.on("before_agent_start", async (event, ctx) => {
     try {
