@@ -1,0 +1,53 @@
+# Manual host-only TLS preparation for the synthetic credential probe.
+# Package installation assumes Debian/Ubuntu. Do not run with sudo make.
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DEFAULT_GOAL := help
+.NOTPARALLEL:
+
+.PHONY: help user-check mkcert-check mkcert-install ca-install ca-show ca-uninstall daemon-restart
+
+define confirm
+	@printf '%s\n' '$(1)'; \
+	printf 'Type yes to continue: '; \
+	if ! read -r answer || [[ "$$answer" != yes ]]; then \
+		printf 'Cancelled.\n' >&2; exit 1; \
+	fi
+endef
+
+help: ## Show host setup targets without changing anything
+	@awk 'BEGIN { FS = ":.*## "; printf "Usage: make -f Makefile.mkcert <target>\n\n" } /^[a-zA-Z_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf '\nRun on the host as your normal user. CA changes and restart require confirmation.\n'
+	@printf 'Restart runs only through daemon-restart after confirmation. No target runs the probe.\n'
+	@printf 'The probe requires an existing host-trusted mkcert CA and issues its own temporary leaf.\n'
+
+user-check:
+	@if [[ "$$(id -u)" == 0 ]]; then \
+		printf 'Run as your normal host user, not sudo make. Targets use sudo where needed.\n' >&2; \
+		exit 1; \
+	fi
+
+mkcert-check: user-check
+	@command -v mkcert >/dev/null || { printf 'Install mkcert first: make -f Makefile.mkcert mkcert-install\n' >&2; exit 1; }
+
+mkcert-install: user-check ## Install mkcert and ca-certificates using apt-get (Debian/Ubuntu)
+	@command -v apt-get >/dev/null || { printf 'This installation target requires apt-get (Debian/Ubuntu).\n' >&2; exit 1; }
+	@command -v sudo >/dev/null || { printf 'sudo is required for package installation.\n' >&2; exit 1; }
+	sudo apt-get update
+	sudo apt-get install mkcert ca-certificates
+
+ca-install: mkcert-check ## Trust the development CA in the host system store only (confirmed)
+	$(call confirm,This trusts the mkcert CA host-wide for applications using the system store. Trust is not limited to this probe or localhost.)
+	TRUST_STORES=system mkcert -install
+
+ca-show: mkcert-check ## Show the CA directory path only; never print private-key contents
+	@mkcert -CAROOT
+
+ca-uninstall: mkcert-check ## Remove system trust for this CA; other development certificates are affected (confirmed)
+	$(call confirm,This removes system trust for the current mkcert CA. Other projects using that CA will lose trust. CA files are not deleted.)
+	TRUST_STORES=system mkcert -uninstall
+
+daemon-restart: user-check ## Restart the shared Sandboxes daemon; may disrupt ALL running sandboxes (confirmed)
+	@command -v sbx >/dev/null || { printf 'Run on the host with sbx installed.\n' >&2; exit 1; }
+	$(call confirm,This restarts the shared Docker Sandboxes daemon and may disrupt network connections for ALL running sandboxes.)
+	sbx daemon restart
