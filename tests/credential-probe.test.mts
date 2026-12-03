@@ -15,10 +15,12 @@ import { parse } from "yaml";
 import { startProbeEndpoint } from "../scripts/credential-probe-endpoint.mts";
 import {
   assessProbeResult,
+  assessProbeSecretScopes,
   ensureProbeNamesUnused,
   loadProbeCA,
   probeBindingSummary,
   probeCommand,
+  probeFailureSummary,
   probeKit,
   rejectDiskFallback,
 } from "../scripts/credential-probe.mts";
@@ -35,6 +37,178 @@ test("probe refuses pre-existing sandbox or secrets in any scope", () => {
   assert.throws(() => ensureProbeNamesUnused("sbx-pi-credential-probe\n", ""), /Refusing existing/);
   assert.throws(() => ensureProbeNamesUnused("", "sbx-pi-credential-probe\n"), /Refusing existing/);
   assert.throws(() => ensureProbeNamesUnused("", "a-scoped-match\n"), /Refusing existing/);
+});
+
+test("scope assessment requires distinct global/scoped rows and rejects unknown output without disclosing it", () => {
+  const name = "sbx-pi-credential-probe\n";
+  assert.deepEqual(assessProbeSecretScopes(name, "", name, false), {
+    global: 1,
+    sandbox: 0,
+    all: 1,
+    valid: true,
+    passed: true,
+  });
+  assert.deepEqual(assessProbeSecretScopes(name, name, name + name, true), {
+    global: 1,
+    sandbox: 1,
+    all: 2,
+    valid: true,
+    passed: true,
+  });
+  for (const [global, sandbox, all, scoped] of [
+    [name, name, undefined, true], // A failed read is unknown, never an empty listing.
+    [undefined, name, name, true],
+    [name, undefined, name, true],
+    [name, name, name, true], // Deduplication hides the override.
+    [name, "", name + name, false], // Unexpected row remains after removal.
+    ["", name, name, true],
+    [name, name, name, false],
+    [name + name, name, name + name, true],
+    [name, "", name, true],
+    [name, name, "PRIVATE_NATIVE_OUTPUT\n" + name, true],
+    [name, "PRIVATE_NATIVE_OUTPUT\n", name, false],
+    ["PRIVATE_NATIVE_OUTPUT\n", "", name, false],
+  ] as const) {
+    const result = assessProbeSecretScopes(global, sandbox, all, scoped);
+    assert.equal(result.passed, false);
+    assert.equal(JSON.stringify(result).includes("PRIVATE_NATIVE_OUTPUT"), false);
+    if (all === undefined) {
+      assert.equal(result.all, null);
+    }
+    if (global === undefined) {
+      assert.equal(result.global, null);
+    }
+    if (sandbox === undefined) {
+      assert.equal(result.sandbox, null);
+    }
+  }
+});
+
+test("native failure diagnostics disclose only fixed operation and error categories", () => {
+  const marker = "PRIVATE_NATIVE_OUTPUT";
+  for (const [message, category] of [
+    ["unknown flag: --private", "UNSUPPORTED_OPTION"],
+    ["secret already exists; use --force", "CONFIRMATION_OR_OVERWRITE_REQUIRED"],
+    ["cannot prompt for confirmation", "CONFIRMATION_OR_OVERWRITE_REQUIRED"],
+    ["unknown credential service", "UNKNOWN_SERVICE"],
+    ["sandbox not found", "SANDBOX_NOT_FOUND"],
+    ["No keychain: credentials stored on disk", "STORAGE_BACKEND_WARNING"],
+    ["permission denied", "PERMISSION_DENIED"],
+    ["an opaque private failure", "UNCLASSIFIED_NATIVE_FAILURE"],
+  ]) {
+    for (const field of ["stdout", "stderr"] as const) {
+      const summary = probeFailureSummary(
+        "sbx",
+        ["--no-input", "secret", "set", marker, "--sandbox", marker],
+        { code: 1, stdout: "", stderr: "", [field]: `${marker} ${message}` },
+      );
+      assert.equal(
+        summary,
+        `sbx secret set (sandbox scope) failed (exit 1; category=${category}); native output withheld`,
+      );
+      assert.equal(summary.includes(marker), false);
+    }
+  }
+  const summary = probeFailureSummary(marker, [marker], {
+    code: 7,
+    stdout: marker,
+    stderr: marker,
+  });
+  assert.equal(
+    summary,
+    "Host probe command failed (exit 7; category=UNCLASSIFIED_NATIVE_FAILURE); native output withheld",
+  );
+});
+
+test("probe scope status reads only names, reports leftovers without cleanup, and never invokes mkcert or busctl", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "probe-scope-status-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const bin = path.join(directory, "bin");
+  const trace = path.join(directory, "trace.jsonl");
+  const control = path.join(directory, "control.json");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "sbx"),
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(${JSON.stringify(control)}, 'utf8'));
+fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n');
+if (args[0] !== '--no-input') process.exit(91);
+if (args[1] === 'ls' && args[2] === '--quiet') {
+  console.log('PRIVATE_UNRELATED_SANDBOX');
+  if (state.present) console.log('sbx-pi-credential-probe');
+} else if (args[1] === 'secret' && args[2] === 'ls' && args.includes('--quiet') && args[args.indexOf('--service') + 1] === 'sbx-pi-credential-probe') {
+  if (state.failure) { console.error('permission denied PRIVATE_NATIVE_OUTPUT'); process.exit(1); }
+  const count = args.includes('--global') ? state.global : args.includes('--sandbox') ? state.scoped : state.global + state.scoped;
+  if (count) console.log(Array(count).fill('sbx-pi-credential-probe').join('\\n'));
+  if (state.unexpected) console.log('PRIVATE_NATIVE_OUTPUT');
+} else process.exit(92);
+`,
+    { mode: 0o700 },
+  );
+  for (const state of [
+    { present: false, global: 0, scoped: 0 },
+    { present: false, global: 1, scoped: 0 },
+    { present: false, global: 0, scoped: 1 }, // Orphaned scoped entry remains visible in all scopes.
+    { present: true, global: 0, scoped: 1 },
+    { present: true, global: 1, scoped: 1 },
+    { present: false, global: 0, scoped: 0, unexpected: true },
+    { present: false, global: 0, scoped: 0, failure: true },
+  ]) {
+    fs.writeFileSync(control, JSON.stringify(state));
+    fs.rmSync(trace, { force: true });
+    const result = spawnSync(process.execPath, [runner, "--scope-status"], {
+      cwd: directory,
+      env: { PATH: bin, HOME: directory, TMPDIR: directory },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    const output = result.stdout + result.stderr;
+    assert.equal(output.includes("PRIVATE_NATIVE_OUTPUT"), false);
+    assert.equal(output.includes("PRIVATE_UNRELATED_SANDBOX"), false);
+    if (state.failure) {
+      assert.equal(result.status, 1, output);
+      assert.match(output, /sbx secret ls \(global scope\) failed/);
+      assert.match(output, /category=PERMISSION_DENIED/);
+    } else {
+      assert.equal(result.status, 0, output);
+      const status = JSON.parse(result.stdout);
+      assert.equal(status.service, "sbx-pi-credential-probe");
+      assert.equal(status.sandboxPresent, state.present);
+      assert.equal(status.global, state.global + Number(Boolean(state.unexpected)));
+      assert.equal(status.sandbox, state.present ? state.scoped : null);
+      assert.equal(status.all, state.global + state.scoped + Number(Boolean(state.unexpected)));
+      assert.equal(status.names, state.unexpected ? "unexpected" : "expected");
+      assert.equal(
+        status.probeResourcesAbsent,
+        !state.present && !state.global && !state.scoped && !state.unexpected,
+      );
+      assert.match(status.note, /not proof.*authorization to retry/);
+    }
+    const calls: string[][] = fs
+      .readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      calls.every(
+        (args) =>
+          args[0] === "--no-input" &&
+          args.includes("--quiet") &&
+          (args[1] === "ls" ||
+            (args[1] === "secret" &&
+              args[2] === "ls" &&
+              args[args.indexOf("--service") + 1] === "sbx-pi-credential-probe")),
+      ),
+    );
+    assert.equal(
+      calls.some((args) => args.includes("--sandbox")),
+      state.present,
+    );
+    assert.deepEqual(fs.readdirSync(directory).sort(), ["bin", "control.json", "trace.jsonl"]);
+    assert.equal(fs.readFileSync(control, "utf8"), JSON.stringify(state));
+  }
 });
 
 test("disk fallback cannot pass as verified keyring storage", () => {
@@ -284,12 +458,16 @@ test("probe command sends synthetic data only on stdin and bounds execution", as
 test("help and noninteractive refusal require no host tools or credential side effects", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "probe-help-test-"));
   try {
-    for (const [argument, expectedCode] of [
-      ["--help", 0],
-      ["--run", 1],
-      ["--unknown", 2],
+    for (const [arguments_, expectedCode] of [
+      [["--help"], 0],
+      [["--run"], 1],
+      [["--run", "--check-scopes"], 1],
+      [["--check-scopes"], 2],
+      [["--scope-status", "--check-scopes"], 2],
+      [["--run", "--check-scopes", "--unknown"], 2],
+      [["--unknown"], 2],
     ] as const) {
-      const result = spawnSync(process.execPath, [runner, argument], {
+      const result = spawnSync(process.execPath, [runner, ...arguments_], {
         cwd: directory,
         env: { ...process.env, PATH: "", HOME: directory, TMPDIR: directory },
         encoding: "utf8",

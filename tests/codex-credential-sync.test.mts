@@ -100,6 +100,9 @@ async function main() {
   if (args[1] !== 'secret') process.exit(94);
   if (args[2] === 'ls') {
     if (!args.includes('--quiet') || args[args.indexOf('--service') + 1] !== 'openai-codex') process.exit(95);
+    if (state.mode === 'all-read-error' && !args.includes('--global')) {
+      console.log('openai-codex'); console.error(${JSON.stringify(privateError)}); process.exit(1);
+    }
     if (state.present) console.log('openai-codex');
     if (!args.includes('--global')) for (const name of state.overrides || []) console.log(name);
     return;
@@ -420,6 +423,36 @@ test("initial consent, global ownership, scoped overrides and account switching 
       };
       assert.match(result.stderr, expected[scenario]);
     });
+  }
+});
+
+test("all-scopes read failure refuses enrollment and owned updates before mutation, preserving ready state", (t) => {
+  for (const enrolled of [false, true]) {
+    const f = fixture(t);
+    if (enrolled) {
+      f.enroll();
+    }
+    const before = f.events().filter((event) => event.kind === "set").length;
+    const source = fs.readFileSync(f.source);
+    const owner = enrolled ? fs.readFileSync(f.owner) : undefined;
+    const metadata = enrolled ? fs.readFileSync(f.metadata) : undefined;
+    f.configure({ mode: "all-read-error" });
+    const native = f.native();
+    const result = f.run(enrolled ? [] : ["--enroll"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Host credential command failed; output withheld/);
+    assert.equal(result.stderr.includes("global secret may have changed"), false);
+    f.checkOutput(result);
+    assert.equal(f.events().filter((event) => event.kind === "set").length, before);
+    assert.deepEqual(f.native(), native);
+    assert.deepEqual(fs.readFileSync(f.source), source);
+    if (enrolled) {
+      assert.deepEqual(fs.readFileSync(f.owner), owner);
+      assert.deepEqual(fs.readFileSync(f.metadata), metadata);
+    } else {
+      assert.equal(fs.existsSync(f.owner), false);
+      assert.equal(fs.existsSync(f.metadata), false);
+    }
   }
 });
 

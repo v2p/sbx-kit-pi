@@ -228,7 +228,7 @@ helper and subsequently supplied a complete successful native probe run.
 Kit-declared service support, HTTPS/SSE and WebSocket header substitution,
 non-secret placeholder shapes, owned global overwrite/live updates on fresh
 connections, and missing-secret authentication failure are now host-observed.
-Denied bindings/network, established WebSocket reuse, scope overrides, and
+Denied bindings/network, established WebSocket reuse, scoped-override transport precedence, and
 real Pi integration remain untested. The agent sandbox has no `sbx` executable;
 these are owner-reported host results, not mocked-test conclusions.
 
@@ -275,7 +275,7 @@ stored synthetic bearer or real credential was sent in that case.
 
 Global rotation was observed without sandbox recreation or runtime relaunch.
 Each probe request/upgrade used a new connection. Rotation/removal effects on
-an already established WebSocket, denied bindings/network, scoped overrides,
+an already established WebSocket, denied bindings/network, scoped-override transport precedence,
 sharing across two sandboxes, and real Pi/Codex authentication remain untested.
 Opaque/JWT-shaped bearer success permits testing a non-secret JWT-shaped Pi
 placeholder, but does not prove that Pi accepts or resolves it correctly.
@@ -355,7 +355,8 @@ separate owner-reported native run establishes the synthetic baseline described
 above, but **not successful Pi integration**. The offline Pi request-construction
 proof below now establishes a supported compatibility candidate. Do not register
 real credentials with the test endpoint or claim the remaining negative,
-multi-sandbox, scope-override, connection-reuse, or real-provider checks passed.
+multi-sandbox, scope-override transport precedence, connection-reuse, or
+real-provider checks passed.
 
 ### Offline Pi compatibility proof: request construction verified
 
@@ -545,13 +546,54 @@ skipped**, plus type-checking, lint, formatting, Bash syntax, whitespace and
 changed-source secret-pattern checks. The skips remain the three Zsh cases and
 the native GTK review test, not credential-synchronization tests.
 
-The native host contract is still a gate: current `secret ls` documentation
-confirms scope filters and `--quiet`, but does not establish whether repeated
-service names across scopes are deduplicated. Confirm that before relying on
-list comparison to exclude overrides. The linked upstream raw `credential@1`
-specification again returned 404; the complete specification and remaining
-binding/environment help remain unverified. No real secret was enrolled or
-synchronized, and no new native resources or approvals were created.
+### Native scoped-listing behavior: characterized, strict probe remains failed
+
+The owner ran `./scripts/credential-probe --run --check-scopes` on the confirmed
+`sbx v0.55.0` host, using only the separately approved synthetic
+`sbx-pi-credential-probe` sandbox/service. Its names-only results were:
+
+| Stage | Global | Sandbox | All scopes |
+| --- | --- | --- | --- |
+| Global only | 1 | 0 | 1, exit 0 |
+| Scoped `set` returned exit 0 | 1 | 1 | Unavailable, exit 1 |
+| Owned scoped entry removed | 1 | 0 | 1, exit 0 |
+
+This establishes explicit visibility of both scopes and an all-scopes read
+failure while both entries exist, followed by recovery after scoped removal.
+It is **not silent deduplication**, a failed scoped write, or successful
+all-scopes duplicate preservation. The native error remains unclassified; do
+not guess its cause from this output. The strict probe correctly fails overall,
+sends no transport requests, and does not retry failed mutations. No further
+mutating rerun is needed just to repeat this case. Final sandbox/global absence
+has not been re-listed for that run; earlier read-only status snapshots were clear.
+`./scripts/credential-probe --scope-status` inspects only this probe's presence
+and names-only counts without cleanup, CA reads, direct D-Bus calls or Codex/Pi
+auth-file reads.
+
+The existing synchronizer refuses failed all-scopes queries before native
+mutation. Its fixtures verify unchanged source/ready owner/metadata and no write
+for both enrollment and owned-update failures. Probe fixtures cover the observed
+failure/recovery sequence, post-removal read failure, hidden names, partial-output
+suppression, cleanup ordering and no automatic retries. Native error refusal is
+fail-closed, not a reason to drop the query, treat failure as an empty list, force
+an update, adopt an override or declare the strict probe passed. This characterizes
+one override on the tested CLI, not all scoped configurations or native execution
+of Codex synchronization. Production enrollment/cutover remain unverified and
+separately approved operations.
+See [the native observations and procedure](credential-probe.md#native-scope-listing-experiment).
+The linked upstream raw `credential@1` specification returned 404; the complete
+specification and remaining installed binding/environment help remain unverified.
+The current public capability page still links that repository; the follow-up
+GitHub API request returned 401, not a retrieved specification. Public `env create`
+reference review confirms that `--force` approves an environment plan and
+`--no-input` fails when input is needed; neither is credential-domain approval.
+No production secret was enrolled or synchronized. The reported host run used
+synthetic probe resources only; their final absence has not been independently
+confirmed. Optional-scope/diagnostic checkpoint validation: **243 tests passed,
+4 environment-dependent tests skipped**, with type-checking, lint, formatting,
+Bash syntax and whitespace checks passing. These automated results are separate
+from the owner-reported native scope observations and do not prove production
+image or real Codex integration.
 
 Ordinary launches, the descriptor, guest importer, entrypoint, Pi extensions and
 image remain unchanged. Synchronization is not an alternate guest auth mode.
@@ -577,6 +619,10 @@ handling, and image validation. Do not silently erase existing guest records.
 - [x] Establish whether a global `openai-codex` entry already exists and whether
       relevant sandbox-scoped overrides exist, without dumping secret values.
       Do not overwrite an existing credential with different ownership silently.
+- [x] Characterize same-name global/scoped listing behavior on the installed host
+      CLI: explicit scopes show 1/1; all-scopes fails, then recovers after scoped
+      removal. Preserve fail-closed refusal. The strict duplicate-preservation
+      probe did not pass; this is not production synchronization validation.
 - [x] With approval, use a synthetic secret and a host-controlled HTTPS test
       endpoint to observe upstream authentication without exposing real tokens.
       Reuse an approved disposable sandbox where possible; any additional
@@ -670,9 +716,10 @@ or host blockers instead of introducing a passthrough fallback.
       ordinary launch integration remains pending.
 
 The checked items in this section are implementation/fixture evidence, not native
-host validation. In particular, host-private path placement still requires the
-owner to keep state outside all other writable mounts, and quiet-list scope
-behavior/backend selection must be checked before enabling production launch.
+Codex synchronization validation. The separate native scope experiment above
+characterizes failure/recovery for one override on the tested CLI; never ignore
+a failed scope query. Host-private path placement outside all writable mounts,
+production backend/enrollment checks and launch integration remain unverified.
 
 ### 4. Replace obsolete guest-credential paths in place
 

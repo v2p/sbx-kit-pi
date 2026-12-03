@@ -2,8 +2,11 @@
 
 This is a prerequisite experiment for `credential-proxy-plan.md`, not the Pi
 authentication implementation. It uses no Codex/OpenAI credentials or external
-echo service. The host owner has approved the disposable sandbox, synthetic
-service secret, and local endpoint named `sbx-pi-credential-probe`.
+echo service. The host owner has approved the baseline disposable sandbox,
+global synthetic service secret, and local endpoint named
+`sbx-pi-credential-probe`. The optional scope-listing check adds a scoped secret
+under that same name and requires separate host review/approval; baseline
+approval is not authorization for this additional mutation.
 
 ## Verified native baseline
 
@@ -16,7 +19,7 @@ and an intercepted certificate matching `localhost`.
 After removal, both transports returned `401` with `upstream-auth=other` and
 `tls-peer=endpoint-direct`: the non-secret placeholder reached the endpoint and
 was rejected. This is authentication failure, **not** pre-egress suppression.
-Denied bindings/network, scoped overrides, sharing across multiple sandboxes,
+Denied bindings/network, scoped-override transport precedence, multi-sandbox sharing,
 established WebSocket reuse, and real Pi/Codex integration remain untested.
 See [the implementation plan](credential-proxy-plan.md) for the next gates.
 
@@ -84,7 +87,8 @@ No setup target runs automatically as part of a probe.
 ## Run on the host
 
 After completing the host TLS prerequisite above, run the probe interactively.
-Read-only `--help` and `--binding-check` need no host credential or CA operations.
+Read-only `--help`, `--binding-check` and `--scope-status` need no host credential
+or CA operations; `--scope-status` uses only native names-only listings.
 
 Requires the checkout's installed dependencies, official Node.js 22.19+ with
 TypeScript stripping, Docker Sandboxes (`sbx`), mkcert, `busctl`, and a running
@@ -168,6 +172,120 @@ HTTP requests, and fixed TLS-error categories, never peer input or raw errors.
 Share the PASS/FAIL lines, this scoped policy log, and any error summary. Do not share real auth files,
 keyring values, or unrelated secret listings. No result from this script alone
 establishes compatibility with Pi's provider or the AGENTS classifier.
+
+## Native scope-listing experiment
+
+The host synchronizer compares global and all-scopes names-only listings and
+refuses **any failed query** before updating the secret. Documentation does not
+establish duplicate-name handling. The owner supplied these native results on
+`sbx v0.55.0` (`4e3a1998da25c1634f14e4c6ddc6ccefc9904449`):
+
+| Stage | Global | Sandbox | All scopes |
+| --- | --- | --- | --- |
+| Global only | 1 | 0 | 1, exit 0 |
+| Scoped entry added; `set` exited 0 | 1 | 1 | Unavailable, exit 1 |
+| Owned scoped entry removed | 1 | 0 | 1, exit 0 |
+
+Both entries are independently visible through explicit scope filters. The
+all-scopes read **fails while both exist and recovers after scoped removal**;
+there is no successful all-scopes result showing silent deduplication. Its
+underlying error remains `UNCLASSIFIED_NATIVE_FAILURE`, with native output
+withheld. This is native behavior characterization, not a diagnosis of Docker's
+implementation or proof for other configurations/versions.
+
+The probe correctly exits nonzero: its strict duplicate-preserving listing test
+did not pass. Do not turn that failure into a PASS or relax the synchronizer.
+The existing synchronizer fails closed on this error; fixture coverage confirms
+no native write or ready-state/source changes. No further mutating rerun is
+needed merely to repeat this case. Real enrollment, backend validation and
+production Pi cutover remain separate approval/validation steps.
+
+After reviewing and separately approving the additional **synthetic scoped
+secret** operation, run interactively on the host:
+
+```bash
+./scripts/credential-probe --run --check-scopes
+```
+
+This retains the baseline prerequisites, native approvals, endpoint, and cleanup.
+It uses only the sandbox/service `sbx-pi-credential-probe`; it never opens Codex/Pi
+auth files or touches `openai-codex`. It refuses pre-existing probe resources,
+creates the mountless baseline sandbox and global synthetic secret, then:
+
+1. Requires one global row, no sandbox-scoped row, and one all-scopes row.
+2. Stores a different synthetic value through stdin with
+   `sbx --no-input secret set sbx-pi-credential-probe --sandbox sbx-pi-credential-probe`.
+   No overwrite flag, manual token argument, or production secret is used.
+3. Requires one global row, one sandbox-scoped row, and **two** all-scopes rows
+   containing the same service name. Deduplication must not hide the override.
+4. Removes only its scoped entry with the explicit `--sandbox` selector and
+   requires the original global-only counts again. If a listing exits nonzero,
+   its count is **unavailable**, not zero; independently successful reads remain
+   visible with their stage/selector. After a successful scoped write, a bounded
+   read failure still permits the already-owned scoped removal and the distinct
+   post-removal observations. No failed read is retried in the same state and no
+   failed mutation is retried. The experiment still fails overall if any stage
+   failed, even when post-removal reads recover. It removes the override
+   **before** native runtime activation or any transport test; the ordinary
+   baseline continues only if every stage passed.
+
+All three reads use `sbx --no-input secret ls --service sbx-pi-credential-probe
+--quiet`, with `--global`, `--sandbox sbx-pi-credential-probe`, or no scope flag.
+Only fixed categories/counts are printed, never native secret output. A fully
+successful duplicate-preserving listing test would produce these summaries
+(**not** the observed result for this host):
+
+```text
+PASS: secret-scopes, global-only; global=1, sandbox=0, all=1, names=expected
+PASS: secret-scopes, with-override; global=1, sandbox=1, all=2, names=expected
+PASS: secret-scopes, after-scoped-removal; global=1, sandbox=0, all=1, names=expected
+```
+
+Any mismatch, unknown output, native denial, or reported disk fallback stops
+before transport requests. Owned scoped cleanup precedes sandbox/global cleanup.
+Failed or interrupted mutations are not retried; an uncertain result requires
+manual inspection before rerunning, including whether native sandbox deletion
+also removed its scoped entry. No unrelated override or approval is changed.
+
+Share all `secret-scope-read` and `secret-scopes` lines and the final summary,
+not raw listings. These observations do not test transport override precedence,
+real backend enrollment, other CLI versions or production Pi integration.
+The supplied run verified removal of the scoped entry while its global entry
+still existed; final sandbox/global removal has not been independently re-listed
+for that attempt. Earlier read-only status snapshots reported no probe resources.
+The ordinary `--run` does not create any scoped secret.
+
+### Inspect after a failed scope experiment; do not retry yet
+
+The endpoint-stopped message is not proof that every native resource was removed.
+Do not add `--force`, retry storage, or delete an unknown scoped entry to work around
+the exit status. First run these read-only commands on the host:
+
+```bash
+./scripts/credential-probe --scope-status
+```
+
+`--scope-status` requires Node, checkout dependencies and `sbx`; it does not invoke
+mkcert or busctl, or require a keyring-confirmation prompt or terminal. It reports
+this probe sandbox's presence, global/all-scopes names-only counts, and its
+sandbox-scoped count only when the
+sandbox exists (`null` otherwise). Unknown listing content is marked unexpected,
+not printed or treated as absence. Orphaned scoped entries are still checked by
+the all-scopes query. The command never writes, cleans up, retries, recreates a
+sandbox, reads Codex/Pi auth files or changes approvals. Its snapshot is not a
+transactional record: even empty results do not prove a failed write never
+occurred or authorize a new mutating attempt.
+
+Share the status JSON, not raw secret listings or values. Version/help have
+already been supplied for the tested host; they did not identify this read failure.
+A retained probe resource requires deliberate host inspection before any cleanup.
+A future, separately approved attempt now reports each listing's stage, selector,
+count or unavailability, plus a fixed failure category (or
+`UNCLASSIFIED_NATIVE_FAILURE`), withholding raw
+stdout/stderr and arguments. These categories are diagnostic clues, not proof
+of the cause or mutation outcome. In particular,
+`CONFIRMATION_OR_OVERWRITE_REQUIRED` is **not permission to add `--force`**.
+No automatic retry, adoption, or broader cleanup has been added.
 
 ## Keyring verification without a GUI
 

@@ -13,14 +13,21 @@ import { hasErrorCode, isObject } from "./runtime-validation.mts";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const probeHosts = ["host.docker.internal", "localhost"] as const;
 const probeRequestHost = "localhost";
-const usage = `Usage: ./scripts/credential-probe --run
+const usage = `Usage: ./scripts/credential-probe --run [--check-scopes]
        ./scripts/credential-probe --binding-check
+       ./scripts/credential-probe --scope-status
 
+--scope-status reads only probe sandbox presence and names-only secret counts.
+No writes, cleanup, CA access or auth-file reads. Use after an uncertain failure;
+an empty snapshot does not prove a failed write never happened or authorize retry.
+--check-scopes additionally creates/removes a synthetic secret scoped to this
+probe sandbox, with separate host approval. Checks global/sandbox/all-scopes
+names-only listings before transport tests. Never touches openai-codex.
 --binding-check reads only this probe service's saved credential-approval domains.
 It does not create resources, read secrets, or change network policy or approvals.
 
-Host-only, interactive synthetic-credential probe. Requires Node.js 22.19+
-with TypeScript stripping, installed project dependencies, sbx, mkcert and busctl.
+--run is a host-only, interactive synthetic-credential probe. Requires Node.js
+22.19+ with TypeScript stripping, installed dependencies, sbx, mkcert and busctl.
 Requires an existing mkcert CA already trusted by Docker's host-side verifier.
 The probe issues a temporary leaf; it never creates/installs a CA or restarts Docker.
 Creates only ${probeName} (sandbox and global service secret) and a
@@ -37,7 +44,7 @@ connection counters before cleanup; raw upstream response bodies are not printed
 When prompted, run ./scripts/credential-keyring-check in another host terminal
 (metadata only), or check your keyring UI. Never print secret values.
 
-Cleans up its sandbox, global secret, endpoint and temporary certificate files.
+Cleans up its sandbox, owned global/scoped secrets, endpoint and temporary certificate files.
 Docker build cache and the native test-service approval may remain. No host
 approval configuration is rewritten. SIGKILL/power loss may require manual cleanup.
 `;
@@ -204,10 +211,103 @@ export async function probeCommand(
   });
 }
 
+export function probeFailureSummary(
+  executable: string,
+  args: string[],
+  result: CommandResult,
+): string {
+  // Only fixed labels/categories leave this boundary, never arbitrary arguments,
+  // native messages, values, object paths, or exception bodies. Categories are
+  // diagnostic clues, not proof of whether a failed command changed host state.
+  const command = args[0] === "--no-input" ? args.slice(1) : args;
+  let operation = "Host probe command";
+  if (executable === "sbx") {
+    if (command[0] === "secret" && ["ls", "set", "rm"].includes(command[1])) {
+      const scope = args.includes("--sandbox")
+        ? "sandbox"
+        : command[1] === "ls" && !args.includes("--global")
+          ? "all"
+          : "global";
+      operation = `sbx secret ${command[1]} (${scope} scope)`;
+    } else if (["ls", "create", "run", "rm", "exec", "policy"].includes(command[0])) {
+      operation = `sbx ${command[0]}`;
+    }
+  } else if (executable === "busctl" || executable === "mkcert") {
+    operation = executable;
+  }
+  const output = result.stdout + "\n" + result.stderr;
+  const patterns = [
+    ["UNSUPPORTED_OPTION", /unknown (?:flag|option)|flag provided but not defined/i],
+    [
+      "CONFIRMATION_OR_OVERWRITE_REQUIRED",
+      /--force|already (?:exists|set)|cannot prompt|confirmation required/i,
+    ],
+    ["UNKNOWN_SERVICE", /(?:unknown|unsupported|unrecognized|invalid) (?:credential )?service/i],
+    ["SANDBOX_NOT_FOUND", /sandbox not found|no such sandbox|sandbox does not exist/i],
+    ["STORAGE_BACKEND_WARNING", /no keychain|stored on disk|file permissions rather than/i],
+    ["PERMISSION_DENIED", /permission denied|access denied/i],
+  ] as const;
+  const category =
+    patterns.find(([, pattern]) => pattern.test(output))?.[0] ?? "UNCLASSIFIED_NATIVE_FAILURE";
+  return `${operation} failed (exit ${result.code}; category=${category}); native output withheld`;
+}
+
+async function checkProbeScopeStatus() {
+  const read = async (args: string[]) => {
+    const result = await probeCommand("sbx", ["--no-input", ...args]);
+    if (result.code !== 0) {
+      throw new Error(probeFailureSummary("sbx", args, result));
+    }
+    return result.stdout;
+  };
+  const sandboxPresent = (await read(["ls", "--quiet"])).split(/\s+/).includes(probeName);
+  const list = (scope: string[]) =>
+    read(["secret", "ls", "--service", probeName, "--quiet", ...scope]);
+  const globalNames = await list(["--global"]);
+  const allNames = await list([]);
+  // Keep the per-sandbox count unknown when the sandbox is absent; the all-scopes
+  // read still checks for residual entries. Never recreate a sandbox to inspect it.
+  const scopedNames = sandboxPresent ? await list(["--sandbox", probeName]) : "";
+  const counts = assessProbeSecretScopes(globalNames, scopedNames, allNames, false);
+  return {
+    service: probeName,
+    sandboxPresent,
+    global: counts.global,
+    sandbox: sandboxPresent ? counts.sandbox : null,
+    all: counts.all,
+    names: counts.valid ? "expected" : "unexpected",
+    probeResourcesAbsent:
+      !sandboxPresent && counts.valid && counts.global === 0 && counts.all === 0,
+    note: "Read-only snapshot; not proof of a failed write's outcome or authorization to retry. Sandbox count is null when not queried.",
+  };
+}
+
 export function ensureProbeNamesUnused(sandboxNames: string, secretNames: string): void {
   if (sandboxNames.split(/\s+/).includes(probeName) || secretNames.trim()) {
     throw new Error(`Refusing existing ${probeName} resources; inspect them manually first`);
   }
+}
+
+export function assessProbeSecretScopes(
+  globalNames: string | undefined,
+  sandboxNames: string | undefined,
+  allNames: string | undefined,
+  scoped: boolean,
+) {
+  const lists = [globalNames, sandboxNames, allNames].map((text) =>
+    text === undefined ? undefined : text.trim() ? text.trim().split(/\s+/) : [],
+  );
+  const valid = lists.every(
+    (names) => names !== undefined && names.every((name) => name === probeName),
+  );
+  const [global, sandbox, all] = lists.map((names) => names?.length ?? null);
+  return {
+    global,
+    sandbox,
+    all,
+    valid,
+    passed: valid && global === 1 && sandbox === (scoped ? 1 : 0) && all === (scoped ? 2 : 1),
+  };
 }
 
 export function rejectDiskFallback(result: CommandResult): void {
@@ -292,7 +392,7 @@ export function loadProbeCA(rootDirectory: string, checkout: string): X509Certif
   }
 }
 
-async function runProbe() {
+async function runProbe(checkScopes: boolean) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error(
       "Run --run interactively on the host for native approval and keyring verification",
@@ -310,13 +410,14 @@ async function runProbe() {
     const result = await probeCommand(executable, args, { signal: abort.signal, ...options });
     if (result.code !== 0) {
       // Captured output is deliberately withheld, including upstream error bodies.
-      throw new Error(`${executable} ${args[0] ?? ""} failed (exit ${result.code})`);
+      throw new Error(probeFailureSummary(executable, args, result));
     }
     return result;
   };
   let directory: string | undefined;
   let endpoint: Awaited<ReturnType<typeof startProbeEndpoint>> | undefined;
   let secretOwned = false;
+  let scopedSecretOwned = false;
   let sandboxOwned = false;
   let pendingMutation = "";
   try {
@@ -407,6 +508,11 @@ async function runProbe() {
     console.log(
       "Guest TLS: normal roots + Docker proxy CA when supplied + this test endpoint's public leaf, connection-only.",
     );
+    if (checkScopes) {
+      console.log(
+        `Scope check requested: also creates/removes one synthetic secret scoped to ${probeName}; no production service is touched.`,
+      );
+    }
     pendingMutation = "initial synthetic secret storage";
     const stored = await command("sbx", ["--no-input", "secret", "set", probeName], {
       input: `${tokens[0]}\n`,
@@ -454,6 +560,84 @@ async function runProbe() {
       { interactive: true, timeout: 600_000 },
     );
     sandboxOwned = true;
+    pendingMutation = "";
+    if (checkScopes) {
+      const checkListings = async (
+        stage: "global-only" | "with-override" | "after-scoped-removal",
+        scoped: boolean,
+      ) => {
+        const list = async (selector: "global" | "sandbox" | "all", scope: string[]) => {
+          const args = ["--no-input", "secret", "ls", "--service", probeName, "--quiet", ...scope];
+          const result = await probeCommand("sbx", args, { signal: abort.signal });
+          if (result.code !== 0) {
+            console.error(
+              `FAIL: secret-scope-read, ${stage}, ${selector}; count=unavailable; ${probeFailureSummary("sbx", args, result)}`,
+            );
+            // Partial output from a failed read is not an empty or usable listing.
+            // This is observation of a read failure, never a retry of a mutation.
+            return undefined;
+          }
+          const names = result.stdout.trim() ? result.stdout.trim().split(/\s+/) : [];
+          console.log(
+            `READ: secret-scope-read, ${stage}, ${selector}; count=${names.length}, names=${names.every((name) => name === probeName) ? "expected" : "unexpected"}`,
+          );
+          return result.stdout;
+        };
+        const result = assessProbeSecretScopes(
+          await list("global", ["--global"]),
+          await list("sandbox", ["--sandbox", probeName]),
+          await list("all", []),
+          scoped,
+        );
+        const names = [result.global, result.sandbox, result.all].includes(null)
+          ? "unavailable"
+          : result.valid
+            ? "expected"
+            : "unexpected";
+        console.log(
+          `${result.passed ? "PASS" : "FAIL"}: secret-scopes, ${stage}; global=${result.global ?? "unavailable"}, sandbox=${result.sandbox ?? "unavailable"}, all=${result.all ?? "unavailable"}, names=${names}`,
+        );
+        return result.passed;
+      };
+      const scopeFailure =
+        "Names-only listings did not preserve the expected secret scopes. An override may be hidden or output semantics may differ; do not enable production synchronization based on list comparison. Raw output withheld.";
+      if (!(await checkListings("global-only", false))) {
+        throw new Error(scopeFailure);
+      }
+      pendingMutation = "scoped synthetic secret storage";
+      const scoped = await command(
+        "sbx",
+        ["--no-input", "secret", "set", probeName, "--sandbox", probeName],
+        { input: `${tokens[1]}\n` },
+      );
+      scopedSecretOwned = true;
+      pendingMutation = "";
+      rejectDiskFallback(scoped);
+      console.log("OBSERVED: scoped synthetic secret set returned exit 0; verifying names only.");
+      const overridePassed = await checkListings("with-override", true);
+      // Even if a read failed, finish this test's already-owned scoped removal and
+      // observe the distinct post-removal state. Never retry a failed write.
+      // Consume ownership before removal: a failed/uncertain removal is not retried.
+      scopedSecretOwned = false;
+      pendingMutation = "scoped synthetic secret removal";
+      await command("sbx", [
+        "--no-input",
+        "secret",
+        "rm",
+        probeName,
+        "--sandbox",
+        probeName,
+        "--force",
+      ]);
+      pendingMutation = "";
+      const removalPassed = await checkListings("after-scoped-removal", false);
+      if (!overridePassed || !removalPassed) {
+        throw new Error(scopeFailure);
+      }
+      console.log(
+        "Secret scope listing check complete; transport precedence and production synchronization remain unverified.",
+      );
+    }
     // Match a real agent launch's native runtime path. A saved approval alone
     // does not establish that runtime credential routing has been activated.
     pendingMutation = "native probe runtime activation";
@@ -622,6 +806,10 @@ async function runProbe() {
       );
     }
     for (const [owned, args] of [
+      [
+        scopedSecretOwned,
+        ["--no-input", "secret", "rm", probeName, "--sandbox", probeName, "--force"],
+      ],
       [sandboxOwned, ["--no-input", "rm", probeName, "--force"]],
       [secretOwned, ["--no-input", "secret", "rm", probeName, "--force"]],
     ] as const) {
@@ -665,12 +853,25 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.error(error instanceof Error ? error.message : "Binding check failed");
       process.exitCode = 1;
     }
-  } else if (process.argv.length !== 3 || process.argv[2] !== "--run") {
+  } else if (process.argv.length === 3 && process.argv[2] === "--scope-status") {
+    try {
+      console.log(JSON.stringify(await checkProbeScopeStatus(), null, 2));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Probe scope status failed");
+      process.exitCode = 1;
+    }
+  } else if (
+    process.argv[2] !== "--run" ||
+    !(
+      process.argv.length === 3 ||
+      (process.argv.length === 4 && process.argv[3] === "--check-scopes")
+    )
+  ) {
     console.error(usage);
     process.exitCode = 2;
   } else {
     try {
-      await runProbe();
+      await runProbe(process.argv[3] === "--check-scopes");
     } catch (error) {
       console.error(error instanceof Error ? error.message : "Credential probe failed");
       process.exitCode = 1;

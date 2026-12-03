@@ -134,12 +134,22 @@ source failures, ownership/account gates, output redaction, concurrent ordering,
 lock safety, cancellation, uncertain writes, fallback refusal and bounded commands.
 Other tests preserve side-effect-free help, configuration, planning and completion.
 
-Before enabling synchronization in launch, verify the host CLI's exact names-only
-listing behavior, particularly multiple scopes with the same service name. The
-current comparison fails closed on differing lists; deduplication by the native
-CLI must not hide an override. The current CLI reference documents `--quiet` and
-scope filters, not that detail. Real backend selection, enrollment, rotation and
-approval failure still need explicit host execution. The complete linked v3
+The owner characterized one same-name override on `sbx v0.55.0` using the
+[synthetic scope experiment](credential-probe.md#native-scope-listing-experiment):
+global/sandbox/all-scopes counts were **1/0/1**, then **1/1/unavailable (exit 1)**
+while both entries existed, then **1/0/1** after the owned scoped entry was removed.
+Both explicit scopes were visible; the all-scopes query failed and recovered
+rather than returning a successful deduplicated list. The native cause remains
+unclassified. The strict duplicate-preservation probe correctly exits nonzero;
+this result is not a full probe PASS or proof for every scoped configuration.
+
+The synchronizer already refuses **any failed query** before updating the secret;
+fixtures verify unchanged source/ready state and no native write in this case.
+Never treat a read failure as empty output, skip the all-scopes check, or add an
+overwrite workaround. No further mutating rerun is needed just to repeat this
+observed case. Use read-only `--scope-status` for resource inspection, not automatic
+cleanup or retries. Real backend selection, enrollment, rotation and approval
+failure still need separately approved host execution. The complete linked v3
 credential specification remains unavailable (the upstream raw URL returned 404).
 No production guest metadata handoff or combined Pi + Docker + Codex request has
 been validated. The eventual cutover must replace the old passthrough/import in
