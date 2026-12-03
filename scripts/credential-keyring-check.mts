@@ -76,7 +76,15 @@ function objectPaths(value: string, stage: string): string[] {
   return paths;
 }
 
-export function findProbeKeyringRecord(read: ReadProperty, trace: Trace = () => {}): boolean {
+export function findServiceKeyringRecord(
+  service: string,
+  read: ReadProperty,
+  trace: Trace = () => {},
+): boolean {
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) {
+    throw new MetadataCheckError("Invalid service identifier");
+  }
+  const match = new RegExp(`(^|[^A-Za-z0-9_-])${service}($|[^A-Za-z0-9_-])`);
   const readAt = (object: string, iface: string, property: string, stage: string) => {
     try {
       return read(object, iface, property);
@@ -118,7 +126,7 @@ export function findProbeKeyringRecord(read: ReadProperty, trace: Trace = () => 
           `Item[${inspected}].Attributes: invalid attribute metadata (expected a{ss})`,
         );
       }
-      if (attributes.includes(probeName)) {
+      if (match.test(attributes)) {
         trace(`Metadata scan: matched item ${inspected}; labels/attributes withheld`);
         return true;
       }
@@ -133,7 +141,7 @@ export function findProbeKeyringRecord(read: ReadProperty, trace: Trace = () => 
           `Item[${inspected}].Label: invalid label metadata (expected s)`,
         );
       }
-      if (label.includes(probeName)) {
+      if (match.test(label)) {
         trace(`Metadata scan: matched item ${inspected}; labels/attributes withheld`);
         return true;
       }
@@ -143,37 +151,47 @@ export function findProbeKeyringRecord(read: ReadProperty, trace: Trace = () => 
   return false;
 }
 
-export function checkHostProbeKeyring(trace?: Trace): boolean {
+export function checkHostServiceKeyring(
+  service: string,
+  trace?: Trace,
+  env?: NodeJS.ProcessEnv,
+): boolean {
   const deadline = Date.now() + 20_000;
-  return findProbeKeyringRecord((object, iface, property) => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new MetadataCheckError("Secret Service metadata scan timed out (20 seconds)");
-    }
-    try {
-      // Capture output locally; neither unrelated metadata nor error bodies are printed.
-      return execFileSync(
-        "busctl",
-        [
-          "--user",
-          "--no-pager",
-          "get-property",
-          "org.freedesktop.secrets",
-          object,
-          iface,
-          property,
-        ],
-        {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: Math.min(3_000, remaining),
-          maxBuffer: 262_144,
-        },
-      ).trim();
-    } catch (error) {
-      throw busctlFailure(error);
-    }
-  }, trace);
+  return findServiceKeyringRecord(
+    service,
+    (object, iface, property) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new MetadataCheckError("Secret Service metadata scan timed out (20 seconds)");
+      }
+      try {
+        // Capture output locally; neither unrelated metadata nor error bodies are printed.
+        return execFileSync(
+          "busctl",
+          [
+            "--user",
+            "--no-pager",
+            "get-property",
+            "org.freedesktop.secrets",
+            object,
+            iface,
+            property,
+          ],
+          {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            ...(env ? { env } : {}),
+            timeout: Math.min(3_000, remaining),
+            killSignal: "SIGKILL",
+            maxBuffer: 262_144,
+          },
+        ).trim();
+      } catch (error) {
+        throw busctlFailure(error);
+      }
+    },
+    trace,
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -190,7 +208,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } else {
     try {
       if (
-        checkHostProbeKeyring(
+        checkHostServiceKeyring(
+          probeName,
           process.argv[2] === "--diagnose" ? (summary) => console.log(summary) : undefined,
         )
       ) {

@@ -7,7 +7,7 @@ Sandboxes' standard credential substitution, using one global service secret
 stored through `sbx secret`. Keep ChatGPT/Codex OAuth subscription access; do not
 switch to OpenAI API-key authentication or billing.
 
-This is an implementation handoff, not an implemented feature. Original auth
+This is an implementation handoff, not an end-to-end implemented feature. Original auth
 investigation: commit `6995eb270819869f8504b360e183f513502c54d2`, kit 0.9.0, Pi 1.7.0.
 Plan refreshed against `d05dad1155b76cba5046e9e5bde1cc07dcdfe542` (same versions),
 including the in-process classifier in `da61845` and dependency fixes in `d05dad1`.
@@ -514,6 +514,51 @@ an image or sandbox. Production token synchronization, metadata handoff, explici
 handling of existing guest OAuth records, bundled-extension/image integration, and
 combined Pi + Docker + real Codex requests remain separate gates.
 
+### Host synchronization checkpoint: fixture-verified, not connected to launch
+
+`scripts/codex-credential-sync.mts` implements the explicit host-only
+`sbx-pi credential-sync [--enroll]` action (also `./scripts/credential-sync`).
+It reads/validates Codex's access-token snapshot under a shared private lock,
+uses only stdin for the global service update, and publishes strict account/expiry
+metadata under the host state directory. It requires no refresh token, never
+changes the Codex file, and does not invoke login/refresh or start a sandbox.
+See [the command contract and limitations](credential-sync.md).
+
+Initial enrollment is explicit and refuses existing unowned secrets. Updates are
+limited to the enrolled account; account switches, inconsistent private state,
+visible scoped overrides and uncertain prior writes are refused. Native commands
+have bounded output/waits and a sanitized environment. Secret Service metadata
+is checked before/after storage without retrieving values; a running service
+alone is not counted as backend evidence. Disk-fallback reports and verification
+failures leave no published metadata. Since such a report can follow a native
+write, refusal is not rollback: a durable pending marker prevents automatic retry.
+The script never removes a native secret, approval, override, or stale lock.
+
+`scripts/codex-credential-metadata.mts` defines exactly schema version, account ID
+and finite expiration. The JSON handoff remains **host-only** in this checkpoint;
+no metadata is yet passed to a guest. Fixture tests cover source preservation,
+stdin/argv/env isolation, source/ownership/account failures, minimal publication,
+parallel ordering, lock safety, command limits, interruption, fallback and pending
+review. They use generated synthetic tokens and fixture executables only.
+Full checkpoint validation: **239 tests passed, 4 environment-dependent tests
+skipped**, plus type-checking, lint, formatting, Bash syntax, whitespace and
+changed-source secret-pattern checks. The skips remain the three Zsh cases and
+the native GTK review test, not credential-synchronization tests.
+
+The native host contract is still a gate: current `secret ls` documentation
+confirms scope filters and `--quiet`, but does not establish whether repeated
+service names across scopes are deduplicated. Confirm that before relying on
+list comparison to exclude overrides. The linked upstream raw `credential@1`
+specification again returned 404; the complete specification and remaining
+binding/environment help remain unverified. No real secret was enrolled or
+synchronized, and no new native resources or approvals were created.
+
+Ordinary launches, the descriptor, guest importer, entrypoint, Pi extensions and
+image remain unchanged. Synchronization is not an alternate guest auth mode.
+Wire it into launch only with the single-path replacement of obsolete import and
+passthrough, supported production provider registration, explicit old-credential
+handling, and image validation. Do not silently erase existing guest records.
+
 ## Implementation plan
 
 ### 1. Establish the exact host contract before choosing an adapter
@@ -594,24 +639,26 @@ or host blockers instead of introducing a passthrough fallback.
 - [ ] Read the Codex file only on actual launch or an explicit synchronization
       action. `--help`, completions, `config-show`, and `plan-show` must not read
       credentials, synchronize secrets, refresh tokens, or prompt for login.
-- [ ] Validate JSON structure, nonempty access token, usable expiration, and a
+      The explicit action and side-effect-free diagnostics are fixture-tested;
+      automatic actual-launch integration remains pending.
+- [x] Validate JSON structure, nonempty access token, usable expiration, and a
       consistent account ID. Reject malformed, missing, expired, or conflicting
       metadata without modifying the source or replacing a working stored secret.
       Do not require/copy a refresh token for an access-token-only operation.
-- [ ] Send only the access-token string to the same global Docker service using
+- [x] Send only the access-token string to the same global Docker service using
       stdin. No token in argv, shell interpolation, environment variables, logs,
       generated YAML, TOML, temporary files, or host-RPC queues.
-- [ ] Use argument-array subprocess calls, bounded waits, and secret-safe error
+- [x] Use argument-array subprocess calls, bounded waits, and secret-safe error
       reporting. Do not echo resolver output or upstream response bodies. Require
       explicit initial enrollment/ownership approval; do not add `--force` to
       bypass Docker approval or overwrite unrelated global state.
-- [ ] Serialize shared read/validate/update operations outside sandbox-writable
+- [x] Serialize shared read/validate/update operations outside sandbox-writable
       mounts so concurrent launches cannot publish stale snapshots out of order.
       Publish/read the minimal account metadata consistently with token updates.
-- [ ] Define account-switch handling explicitly. One global secret means one
+- [x] Define account-switch handling explicitly. One global secret means one
       shared upstream account. Do not silently rotate all active sandboxes to a
       different account while their account headers still refer to the old one.
-- [ ] Document that Docker stores a snapshot: Codex refreshing its own file does
+- [x] Document that Docker stores a snapshot: Codex refreshing its own file does
       not update a literal Docker secret. Re-synchronize after Codex refresh;
       long-running sessions must fail clearly on expiry, not refresh in the guest.
       Do not add a background refresh owner, command-source mode, or duplicate
@@ -619,6 +666,13 @@ or host blockers instead of introducing a passthrough fallback.
 - [ ] If a public resource/action command is needed, use the project's flat
       noun-verb convention (for example `credential-sync`) and align help,
       completions, and tests. Keep ordinary launches idempotent after enrollment.
+      `credential-sync` is implemented with matching help/completion/tests;
+      ordinary launch integration remains pending.
+
+The checked items in this section are implementation/fixture evidence, not native
+host validation. In particular, host-private path placement still requires the
+owner to keep state outside all other writable mounts, and quiet-list scope
+behavior/backend selection must be checked before enabling production launch.
 
 ### 4. Replace obsolete guest-credential paths in place
 

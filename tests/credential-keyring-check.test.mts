@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { findProbeKeyringRecord, probeName } from "../scripts/credential-keyring-check.mts";
+import { findServiceKeyringRecord, probeName } from "../scripts/credential-keyring-check.mts";
 
 const checker = fileURLToPath(new URL("../scripts/credential-keyring-check.mts", import.meta.url));
 const root = "/org/freedesktop/secrets";
@@ -54,29 +54,48 @@ test("probe keyring check discovers metadata without guessing Docker attribute n
     ['a{ss} 1 "application" "docker"', `s "Docker credential for ${probeName}"`],
   ]) {
     const fixture = metadataReader(attributes, label);
-    assert.equal(findProbeKeyringRecord(fixture.read), true);
+    assert.equal(findServiceKeyringRecord(probeName, fixture.read), true);
     assert(fixture.calls.every((call) => /\.(Collections|Items|Attributes|Label)$/.test(call)));
   }
 });
 
+test("service metadata matching does not confuse similarly named services", () => {
+  for (const service of [probeName, "openai-codex"]) {
+    for (const candidate of [`other-${service}`, `${service}-other`, `${service}_other`]) {
+      const fixture = metadataReader(
+        `a{ss} 1 "account" "global:${candidate}"`,
+        's "Docker credential"',
+      );
+      assert.equal(findServiceKeyringRecord(service, fixture.read), false);
+    }
+    const fixture = metadataReader(
+      `a{ss} 1 "account" "global:${service}"`,
+      's "Docker credential"',
+    );
+    assert.equal(findServiceKeyringRecord(service, fixture.read), true);
+  }
+  assert.throws(() => findServiceKeyringRecord("invalid.*", () => "ao 0"), /Invalid service/);
+});
+
 test("opaque/missing records are inconclusive, and malformed metadata fails closed", () => {
   const opaque = metadataReader('a{ss} 1 "application" "docker"', 's "Aggregated Docker store"');
-  assert.equal(findProbeKeyringRecord(opaque.read), false);
+  assert.equal(findServiceKeyringRecord(probeName, opaque.read), false);
   assert.equal(
-    findProbeKeyringRecord(() => "ao 0"),
+    findServiceKeyringRecord(probeName, () => "ao 0"),
     false,
   );
   for (const value of ['ao 2 "/only_one"', "ao 2001", 'as 1 "not_an_object_path"']) {
-    assert.throws(() => findProbeKeyringRecord(() => value), /Secret Service/);
+    assert.throws(() => findServiceKeyringRecord(probeName, () => value), /Secret Service/);
   }
   const malformed = metadataReader(`s "${probeName}"`, 's "ignored"');
-  assert.throws(() => findProbeKeyringRecord(malformed.read), /attribute metadata/);
+  assert.throws(() => findServiceKeyringRecord(probeName, malformed.read), /attribute metadata/);
 });
 
 test("metadata diagnostics accept wrapped lists and report only safe stages/counts", () => {
   const trace: string[] = [];
   assert.equal(
-    findProbeKeyringRecord(
+    findServiceKeyringRecord(
+      probeName,
       (_object, _iface, property) => {
         return property === "Collections" ? `ao\n1\n"${collection}"` : "ao 0";
       },
@@ -91,12 +110,12 @@ test("metadata diagnostics accept wrapped lists and report only safe stages/coun
   ]);
   assert.throws(
     () =>
-      findProbeKeyringRecord(() => {
+      findServiceKeyringRecord(probeName, () => {
         throw new Error("PRIVATE_BACKEND_ERROR_MUST_NOT_BE_PRINTED");
       }),
     { message: "Service.Collections: metadata read failed (details suppressed)" },
   );
-  assert.throws(() => findProbeKeyringRecord(() => `ao 2 "${collection}"`), {
+  assert.throws(() => findServiceKeyringRecord(probeName, () => `ao 2 "${collection}"`), {
     message: "Service.Collections: incomplete Secret Service object list (declared 2, parsed 1)",
   });
 });

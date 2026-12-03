@@ -86,6 +86,10 @@ test("completion offers context-specific launcher commands and flags, not Pi arg
   assert.ok(f.complete("").includes("test-rpc"));
   assert.deepEqual(f.complete("test-rpc", ""), ["words", "git-commit"]);
   assert.deepEqual(f.complete("test-rpc", "git-commit", ""), ["words"]);
+  assert.deepEqual(f.complete("credential"), ["words", "credential-sync"]);
+  assert.deepEqual(f.complete("credential-sync", ""), ["words", "--enroll", "--help"]);
+  assert.deepEqual(f.complete("credential-sync", "--enroll", ""), ["words"]);
+  assert.deepEqual(f.complete("credential-sync", "--sandbox"), ["words"]);
   assert.deepEqual(f.complete("config"), ["words", "config-show"]);
   assert.deepEqual(f.complete("sbxenv"), ["words", "sbxenv-create"]);
   assert.deepEqual(f.complete("sbxenv-create", ""), ["words", "--help"]);

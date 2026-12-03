@@ -50,6 +50,11 @@ file; it does not mount or update the original. Do not use Codex CLI and Pi
 concurrently with the imported credential: refresh-token rotation can invalidate
 one client's login. Independent Pi login is safer for concurrent use.
 
+A host-only [`credential-sync` development checkpoint](docs/credential-sync.md)
+is available for the planned Docker-managed credential cutover. It is not connected
+to launch yet and does not change the guest authentication workflow above. Real
+host enrollment and combined Pi/Docker validation remain separate approval gates.
+
 Installation is per-user and checkout-backed: keep this checkout, Node.js, and
 its dependencies available. No sudo is needed. To try without installing, run
 `npm ci --omit=dev --ignore-scripts` and invoke `/path/to/sbx-kit-pi/scripts/run`

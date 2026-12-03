@@ -7,6 +7,7 @@ usage() {
     '       sbx-pi plan-show [OPTIONS]' \
     '       sbx-pi config-show [OPTIONS]' \
     '       sbx-pi sbxenv-create' \
+    '       sbx-pi credential-sync [--enroll]' \
     '       sbx-pi alias-set NAME KIT [--replace]' \
     '       sbx-pi completion zsh' \
     '       sbx-pi test-rpc git-commit' \
@@ -28,6 +29,9 @@ usage() {
     '' \
     'sbxenv-create writes a minimal sbxenv.yaml in the current directory without launching.' \
     'It defaults to 2g memory and refuses to overwrite an existing file.' \
+    'credential-sync updates the host-only global Codex access-token snapshot; it never starts Pi.' \
+    '--enroll explicitly approves first storage; existing unowned secrets/account switches are refused.' \
+    'This host-side checkpoint is not yet connected to launch; the guest import is unchanged.' \
     'test-rpc git-commit tests host approval/signing without creating a repository commit.' \
     'config-show prints launcher paths, sandbox identity, session storage and host RPC policy as JSON.' \
     'It does not call Docker or show merged resource limits, runtime status, or Pi settings.' \
@@ -43,7 +47,7 @@ usage() {
 }
 
 if [[ ${1:-} == -h || ${1:-} == --help ]] ||
-   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == plan-show || ${1:-} == sbxenv-create || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
+   [[ ( ${1:-} == config-show || ${1:-} == alias-set || ${1:-} == plan-show || ${1:-} == sbxenv-create || ${1:-} == credential-sync || ${1:-} == test-rpc ) && ( ${2:-} == -h || ${2:-} == --help ) ]] ||
    [[ ${1:-} == test-rpc && ${2:-} == git-commit && ( ${3:-} == -h || ${3:-} == --help ) ]]; then
   usage
   exit 0
@@ -61,6 +65,13 @@ if [[ ${1:-} == completion || ${1:-} == _complete ]]; then
     exec node "$kit_dir/scripts/completion-generate.mts" "${0##*/}" "$@"
   fi
   exec node "$kit_dir/scripts/launcher-completion.mts" "$@"
+fi
+
+# Synchronization is explicit until the single production-auth cutover is ready.
+# It must not discover projects, load their configuration, or launch host RPC.
+if [[ ${1:-} == credential-sync ]]; then
+  shift
+  exec node "$kit_dir/scripts/codex-credential-sync.mts" "$@"
 fi
 
 # Standalone commands bypass project discovery and all launch-time side effects.

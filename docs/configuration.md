@@ -68,6 +68,19 @@ passthrough. An interactive terminal is allocated when stdin/stdout are terminal
 Verify this flow on the host's experimental `sbx` release, including OAuth login
 and session environment values.
 
+## Explicit host credential synchronization
+
+`sbx-pi credential-sync [--enroll]` is an explicit host-only development action,
+not yet part of ordinary launch authentication. It bypasses project discovery,
+TOML/YAML loading, host RPC startup and sandbox provisioning. It uses Codex's
+host auth file and private global service state; it accepts no project, scope or
+manual token arguments. `--enroll` approves initial storage, not adoption of an
+unowned secret or account switching. See the [contract, safety boundaries and
+remaining host gates](credential-sync.md) before considering real enrollment.
+Help and completions never read credentials or call native secret commands.
+The current guest OAuth/import flow remains unchanged pending the single-path
+production cutover.
+
 ## Launcher diagnostics and Docker plans
 
 These commands answer different questions; neither starts Pi:

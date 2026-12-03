@@ -221,7 +221,13 @@ test("does not create or overwrite user settings", () => {
 });
 
 test("shell scripts have valid Bash syntax", () => {
-  for (const script of ["run", "check", "container-entrypoint", "node-environment"]) {
+  for (const script of [
+    "run",
+    "check",
+    "container-entrypoint",
+    "node-environment",
+    "credential-sync",
+  ]) {
     const syntax = spawnSync("bash", ["-n", path.join(root, "scripts", script)], {
       encoding: "utf8",
     });
@@ -237,6 +243,8 @@ test("launcher help works without dependencies, configuration, or Docker", () =>
     ["config-show", "--help"],
     ["sbxenv-create", "--help"],
     ["sbxenv-create", "-h"],
+    ["credential-sync", "--help"],
+    ["credential-sync", "-h"],
     ["alias-set", "--help"],
     ["test-rpc", "--help"],
     ["test-rpc", "git-commit", "--help"],
