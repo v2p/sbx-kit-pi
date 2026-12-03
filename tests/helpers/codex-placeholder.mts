@@ -1,73 +1,18 @@
-// Offline compatibility candidate only. Not loaded by the kit or installed image.
+// Offline transport fixtures only. Not loaded by the kit or installed image.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
-import type { Credential, CredentialStore, Provider } from "@earendil-works/pi-ai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import {
   closeOpenAICodexWebSocketSessions,
   resetOpenAICodexWebSocketDebugStats,
 } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-export interface PlaceholderMetadata {
-  accountId: string;
-  expiresAt: number;
-}
-
-const source = "Docker-managed Codex OAuth (offline proof)";
-
-export function placeholderProvider(
-  readMetadata: () => PlaceholderMetadata | undefined,
-  now: () => number = Date.now,
-): Provider {
-  const metadata = () => {
-    const value = readMetadata();
-    return value &&
-      typeof value.accountId === "string" &&
-      /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/.test(value.accountId) &&
-      Number.isSafeInteger(value.expiresAt) &&
-      Math.floor(value.expiresAt / 1000) > Math.floor(now() / 1000)
-      ? value
-      : undefined;
-  };
-  return {
-    ...openaiCodexProvider(),
-    // Pi calls this auth method "apiKey"; it is only its bearer interface.
-    // The provider, subscription endpoint, catalog and stream implementations stay Codex.
-    // No OAuth credential/login/refresh implementation or secret is installed here.
-    auth: {
-      apiKey: {
-        name: source,
-        async check({ credential, signal }) {
-          signal.throwIfAborted();
-          return !credential && metadata() ? { type: "api_key", source } : undefined;
-        },
-        async resolve({ credential, signal }) {
-          signal.throwIfAborted();
-          const value = !credential ? metadata() : undefined;
-          if (!value) {
-            return undefined;
-          }
-          const encode = (value: unknown) =>
-            Buffer.from(JSON.stringify(value)).toString("base64url");
-          const payload = {
-            "https://api.openai.com/auth": { chatgpt_account_id: value.accountId },
-            exp: Math.floor(value.expiresAt / 1000),
-            sbx_pi_placeholder: true,
-          };
-          return {
-            auth: { apiKey: `${encode({ alg: "none", typ: "JWT" })}.${encode(payload)}.` },
-            source,
-          };
-        },
-      },
-    },
-  };
-}
+import { placeholderProvider, type PlaceholderMetadata } from "./codex-placeholder-provider.mts";
 
 // Feed actual built-in parsers, rather than replacing provider streaming.
 export function responseEvents(tool?: { name: string; arguments: unknown }): object[] {

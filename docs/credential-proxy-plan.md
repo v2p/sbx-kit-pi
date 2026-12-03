@@ -359,11 +359,13 @@ multi-sandbox, scope-override, connection-reuse, or real-provider checks passed.
 
 ### Offline Pi compatibility proof: request construction verified
 
-`tests/helpers/codex-placeholder.mts` contains a **test-only candidate**, not a
-production extension. It wraps `openaiCodexProvider()` using the supported native
-`Provider.auth.apiKey.check/resolve` interface and registers the complete provider
-with `ModelRegistry.registerProvider(provider)` or `pi.registerProvider(provider)`.
-It retains `openai-codex`, the bundled catalog, the Codex subscription endpoint,
+`tests/helpers/codex-placeholder-provider.mts` contains a **test-only candidate**,
+not a production extension. It selects the native `openai-codex` provider through
+`builtinProviders()` from `@earendil-works/pi-ai/providers/all`, replacing only its
+supported `Provider.auth.apiKey.check/resolve` interface. The complete provider is
+registered with `ModelRegistry.registerProvider(provider)` or
+`pi.registerProvider(provider)`. It retains `openai-codex`, the bundled catalog,
+the Codex subscription endpoint,
 and the unmodified built-in `stream`/`streamSimple` implementations. No dependency
 patch, stream copy, settings file, real credential, login or refresh flow is added.
 
@@ -433,10 +435,84 @@ Important integration limits:
   guest OAuth handlers, so those records do not cause refresh or silently become
   a fallback. Deployment must handle their presence explicitly, without deleting
   user data or assuming that a settings-free provider override erases old secrets.
-- Actual CLI startup, model-selection/readiness ordering, an installed extension
-  and image smoke test, account/expiry handoff, and combined Pi + native Docker +
-  real Codex requests remain unverified. Keep these separate from this proof;
-  production passthrough/import and all existing credentials are unchanged.
+- The SDK cases alone do not prove actual CLI startup or model-selection/readiness
+  ordering. The separate CLI evidence below covers those paths, but not a bundled
+  production extension, image smoke test, host account/expiry handoff, or combined
+  Pi + native Docker + real Codex requests. Production passthrough/import and all
+  existing credentials remain unchanged.
+
+### Offline Pi CLI proof: startup and readiness verified
+
+`tests/codex-placeholder-cli.test.mts` starts the actual modular `dist/cli.js`
+in isolated subprocesses with dummy metadata and mocked fetch/WebSocket boundaries.
+It uses a temporary home, workspace and agent directory, explicit test extensions,
+no executable tools or MCP, offline mode, and in-memory sessions. Fixture-only
+settings and an unrelated non-secret credential entry remain unchanged. The clean
+child environment carries no ambient credentials, proxy settings or Node preloads.
+No real Codex/Pi auth file is opened, credential enrolled, or running session changed.
+
+The CLI proof establishes:
+
+- Print and JSON execution each succeed with explicit provider/model selection,
+  a model scope, and automatic authenticated-model selection. Automatic-selection
+  cases also load the classifier before the auth extension. Each process registers
+  the candidate once; startup and pre-turn contexts have the intended model and
+  configured auth without a test-driven refresh, readiness retry or startup delay.
+- Pi's CLI itself flushes factory provider registrations and awaits a local
+  availability refresh before model selection. An awaited asynchronous extension
+  factory therefore suffices; no `session_start` registration or auth bypass is
+  needed. This is native CLI ordering, not the SDK proof's explicit refresh.
+- The unchanged AGENTS classifier completes its isolated direct-registry request
+  during startup before the conversation request. Both use the selected model and
+  unsigned placeholder/account headers. The original source and verbatim skill
+  extraction survive, and JSON output contains only one assistant conversation
+  turn, not the classifier submission.
+- Successful built-in SSE and WebSocket requests are distinguished in the trace;
+  an SSE fallback cannot satisfy a WebSocket assertion. The classifier's default
+  auto transport also exercises its existing fallback when the fixture rejects
+  WebSocket connection establishment.
+- An actual TUI process under a Python pseudo-terminal starts ready, classifies,
+  answers an initial prompt, handles typed `/compact` with built-in summarization,
+  and exits through typed `/quit`. Classification, conversation and compaction
+  all use the same registration/model with valid placeholder headers.
+- Missing/expired metadata leaves no automatically selectable model and dispatches
+  no request or upgrade; guidance remains untouched. A mocked upstream `401`
+  makes print mode fail without storing Codex credentials or changing the unrelated
+  fixture entry. This is not a real Codex authentication test.
+
+The CLI loader exposed a packaging issue invisible to direct SDK imports: its
+root `pi-ai` alias misroutes the individual `providers/openai-codex` subpath.
+The candidate now uses the documented `providers/all` entry and its exported
+`builtinProviders()` factory to select the unchanged native Codex implementation.
+The candidate is separated from `tests/helpers/codex-placeholder.mts`, which owns
+transport fixtures and parser data. There is no dependency patch, copied catalog,
+stream replacement, loader workaround or parallel production auth path.
+
+The test preload installs transport mocks before CLI execution and rejects real
+socket connections as a backstop. Traces contain fixed lifecycle/request categories,
+transport and model identity, not authorization headers, bearers or provider payloads.
+This verifies construction and lifecycle behavior, **not** actual proxy routing,
+TLS, Docker substitution, established WebSocket rotation, or upstream acceptance.
+
+All ten CLI cases passed against both checkout and installed Pi **1.7.0** packages,
+including the real TUI case. The combined compatibility, classifier and CLI suite
+also passed **67 tests, none skipped**, using the installed packages in an isolated
+test tree. Full local validation: **199 passed, 4 environment-dependent tests skipped**,
+plus type-checking, lint, formatting and whitespace checks.
+Reproduce the CLI proof with:
+
+```bash
+node --test tests/codex-placeholder-cli.test.mts
+SBX_PI_CLI_TEST_RUNTIME=/opt/sbx-kit-pi/runtime \
+  node --test tests/codex-placeholder-cli.test.mts
+```
+
+The installed-package run copies unchanged test sources into a temporary directory
+whose dependency resolution points at the installed runtime. It does not install an
+extension in `/opt/sbx-kit-pi/`, launch the production entrypoint, or build/recreate
+an image or sandbox. Production token synchronization, metadata handoff, explicit
+handling of existing guest OAuth records, bundled-extension/image integration, and
+combined Pi + Docker + real Codex requests remain separate gates.
 
 ## Implementation plan
 
@@ -484,7 +560,8 @@ catalog, request conversion, tools, usage, cancellation, retries, and streaming.
 
 - [x] Identify a narrow supported native-provider auth override using separately
       supplied account metadata and a non-secret placeholder. Keep provider
-      identity `openai-codex`; actual CLI model-selection integration is pending.
+      identity `openai-codex`; the offline CLI model-selection proof also passes.
+      Production integration remains pending.
 - [x] Account extraction is inside the built-in stream function: show exactly
       how the candidate gets past it for **both** transports. The unsigned
       placeholder carries the expected account claim; Docker substitution was
@@ -505,6 +582,8 @@ catalog, request conversion, tools, usage, cancellation, retries, and streaming.
       requests; an agent-turn-only hook is insufficient. Do not add a classifier
       subprocess, separate auth registration, or classifier-output extension.
       Cover interactive and print/JSON execution, plus compaction/summarization.
+      The test-only CLI candidate now passes these startup/readiness paths;
+      production registration and bundled image integration remain pending.
 
 **Gate:** add offline tests demonstrating placeholder-based request construction
 before touching production credentials. Clearly identify any remaining upstream
