@@ -352,11 +352,91 @@ Local validation completed in the agent sandbox:
 
 The validation bullets above are offline/local results, not Docker proof. The
 separate owner-reported native run establishes the synthetic baseline described
-above, but **not successful Pi integration**. The next implementation gate is
-offline supported Pi placeholder/account-metadata request construction through
-the existing model registry and built-in streaming functions. Do not register
+above, but **not successful Pi integration**. The offline Pi request-construction
+proof below now establishes a supported compatibility candidate. Do not register
 real credentials with the test endpoint or claim the remaining negative,
 multi-sandbox, scope-override, connection-reuse, or real-provider checks passed.
+
+### Offline Pi compatibility proof: request construction verified
+
+`tests/helpers/codex-placeholder.mts` contains a **test-only candidate**, not a
+production extension. It wraps `openaiCodexProvider()` using the supported native
+`Provider.auth.apiKey.check/resolve` interface and registers the complete provider
+with `ModelRegistry.registerProvider(provider)` or `pi.registerProvider(provider)`.
+It retains `openai-codex`, the bundled catalog, the Codex subscription endpoint,
+and the unmodified built-in `stream`/`streamSimple` implementations. No dependency
+patch, stream copy, settings file, real credential, login or refresh flow is added.
+
+The resolver constructs an explicitly unsigned, non-secret JWT-shaped placeholder
+from separately supplied dummy account ID and finite expiration metadata. Its
+payload has the account claim Pi decodes locally, `exp`, and `sbx_pi_placeholder`.
+It is not a valid OAuth credential. The fixture uses one-minute metadata and a
+controllable clock, not a fake OAuth record, refresh token or infinite expiry.
+Missing, invalid or expired metadata resolves no authentication. Expiration is
+checked at request time even when `hasConfiguredAuth()` still has a cached positive
+snapshot; readiness is not proof of a host secret, approved binding or live token.
+
+`tests/codex-placeholder.test.mts` and the real-registry cases in
+`tests/agents-postprocessor.test.mts` establish:
+
+- Auth readiness and model availability without stored credentials; provider
+  identity/catalog preservation and no credential-store writes.
+- Both registry stream entry points reach the actual built-in SSE and WebSocket
+  implementations with the intended bearer and `chatgpt-account-id`. Caller
+  account/authorization headers cannot replace those values. WebSocket success
+  cannot be satisfied by an SSE fallback. Text events, final output and usage
+  are parsed by the built-in response implementation.
+- Opaque-bearer failure before dispatch, even with an explicit account header;
+  missing/expired metadata, stored API-key and request-key override rejection;
+  cancellation before dispatch and authentication failure without credential
+  fallback. Unrelated stored entries are preserved.
+- Fresh-request metadata re-resolution and the built-in WebSocket-to-SSE fallback
+  retaining authentication headers. This does **not** implement safe global
+  account switching or verify authentication reuse on established connections.
+- The unchanged AGENTS classifier uses the real selected model/registry, processes
+  a built-in tool-call response over WebSocket or SSE fallback, and preserves its
+  isolated context, non-executable schema, no-cache/continuation options, source
+  backup and verbatim extraction. Missing auth defers a cache miss and permits
+  retry; authentication failure preserves guidance; a cache hit regenerates
+  skills without metadata or another request.
+- One inline provider registration serves an SDK conversation and real SDK manual
+  compaction in each `tui`, `print` and `json` **extension context mode**. These are
+  not actual terminal, print/JSON CLI subprocess or automatic model-selection tests.
+  The SDK cases explicitly await the registry's asynchronous availability refresh.
+
+Transport boundaries are mocked: global fetch and the WebSocket constructor never
+connect, while real built-in request conversion and response parsing run. The
+fixture uses an isolated home, empty in-memory credentials/models storage and
+`PI_OFFLINE`; it never opens Codex/Pi auth files, enrolls a Docker secret, changes
+trust/policy or contacts OpenAI. These tests are Pi construction evidence, not
+Docker substitution or real upstream authentication evidence.
+
+Local validation: **189 passed, 4 environment-dependent tests skipped**, with
+strict type-checking, lint, formatting and whitespace checks passing. The focused
+57-test suite also passed using `/opt/sbx-kit-pi/runtime/node_modules/` Pi AI and
+coding-agent **1.7.0** packages: unchanged proof sources and the checkout classifier
+were copied into an isolated temporary test tree whose `node_modules` points at
+that installed runtime. No image, installed dependency or running session changed.
+Reproduce the focused checkout proof with:
+
+```bash
+node --test tests/codex-placeholder.test.mts tests/agents-postprocessor.test.mts
+```
+
+Important integration limits:
+
+- Pi names this native external-bearer interface `apiKey`, and reports its auth
+  type as `api_key`; `isUsingOAuth()`/`isUsingSubscription()` are false. This is a
+  local status/UI limitation, **not** a switch to OpenAI API-key billing: provider
+  and destination remain `openai-codex` and `chatgpt.com/backend-api/codex/responses`.
+- Existing stored OAuth records shadow ambient resolution. The candidate removes
+  guest OAuth handlers, so those records do not cause refresh or silently become
+  a fallback. Deployment must handle their presence explicitly, without deleting
+  user data or assuming that a settings-free provider override erases old secrets.
+- Actual CLI startup, model-selection/readiness ordering, an installed extension
+  and image smoke test, account/expiry handoff, and combined Pi + native Docker +
+  real Codex requests remain unverified. Keep these separate from this proof;
+  production passthrough/import and all existing credentials are unchanged.
 
 ## Implementation plan
 
@@ -402,16 +482,17 @@ Before implementing an extension, read the installed Pi provider/extension
 API docs and relevant examples in full. Preserve the built-in Codex model
 catalog, request conversion, tools, usage, cancellation, retries, and streaming.
 
-- [ ] Prefer a narrow supported provider-auth/request adapter accepting Docker's
-      standard sentinel plus separately supplied account metadata. Keep provider
-      identity `openai-codex` and the existing model selection workflow.
-- [ ] Account extraction is inside the built-in stream function: show exactly
-      how the adapter gets past it and preserves sentinel substitution for
-      **both** transports. Registering auth or adding headers alone is not enough.
-- [ ] Compare against a JWT-shaped **non-secret** placeholder only if step 1
-      proves the standard service flow can support it. Do not introduce fake
-      refresh credentials or effectively infinite expiry merely to trick Pi.
-- [ ] Avoid copying the whole Codex stream implementation, maintaining an
+- [x] Identify a narrow supported native-provider auth override using separately
+      supplied account metadata and a non-secret placeholder. Keep provider
+      identity `openai-codex`; actual CLI model-selection integration is pending.
+- [x] Account extraction is inside the built-in stream function: show exactly
+      how the candidate gets past it for **both** transports. The unsigned
+      placeholder carries the expected account claim; Docker substitution was
+      established separately, not by these offline request-construction tests.
+- [x] Compare against a JWT-shaped **non-secret** placeholder after step 1
+      proves the standard service flow can support it. No fake refresh
+      credentials or effectively infinite expiry are used.
+- [x] Avoid copying the whole Codex stream implementation, maintaining an
       upstream fork, or mutating installed dependencies with string replacement.
       If no narrow supported solution exists, document the required upstream
       change and obtain approval before expanding scope.

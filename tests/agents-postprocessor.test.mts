@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Context, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import agentsPostprocessor from "../extensions/agents-postprocessor.ts";
 import { extensionHarness } from "./helpers/extension-harness.mts";
+import { placeholderFixture, responseEvents } from "./helpers/codex-placeholder.mts";
 
 const source = [
   "# Docker Sandbox",
@@ -72,7 +74,7 @@ function snapshot(directory: string) {
     });
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, active?: { model: Model<Api>; registry: ModelRegistry }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sbx-agents-test-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const cwd = path.join(directory, "workspace", "repo");
@@ -93,12 +95,12 @@ function fixture(t: TestContext) {
     authenticated: true,
     respond: (_request: Request): unknown => submission(),
   };
-  const model = { provider: "session-provider", id: "selected-model" };
+  const model = active?.model ?? { provider: "session-provider", id: "selected-model" };
   const context = {
     cwd,
     model: model as typeof model | undefined,
     signal: undefined as AbortSignal | undefined,
-    modelRegistry: {
+    modelRegistry: active?.registry ?? {
       hasConfiguredAuth: () => state.authenticated,
       streamSimple: (model: unknown, context: Context, options: ModelsSimpleStreamOptions) => {
         const request = { model, context, options };
@@ -393,4 +395,97 @@ test("ordinary repository instructions are not classified", async (t) => {
   await f.handlers.session_start({ reason: "startup" }, f.context);
   assert.equal(f.requests.length, 0);
   assert.deepEqual(snapshot(f.directory), before);
+});
+
+for (const transport of ["websocket", "sse-fallback"] as const) {
+  test(`classification uses the real placeholder-backed registry and built-in ${transport}, without conversation state`, async (t) => {
+    const proxy = await placeholderFixture(t);
+    proxy.state.websocketFailure = transport === "sse-fallback";
+    proxy.state.events = responseEvents({
+      name: "submit_agents_classification",
+      arguments: classification(),
+    });
+    const f = fixture(t, { model: proxy.model, registry: proxy.registry });
+    const direct = t.mock.method(proxy.registry, "streamSimple");
+    await f.handlers.session_start({ reason: "startup" }, f.context);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.requests.length, 0, "the stub registry was not used");
+    assert.equal(direct.mock.calls.length, 1);
+    const [selected, context, options] = direct.mock.calls[0].arguments;
+    assert.equal(selected, proxy.model);
+    assert.equal(context.messages.length, 1);
+    assert.equal(options?.cacheRetention, "none");
+    assert.equal(options?.disableContinuation, true);
+    assert.ok(options?.sessionId);
+    assert.equal(f.tools.length, 0, "the classification schema is not an executable agent tool");
+    assert.equal(proxy.requests.length, 1, "exactly one completed transport request");
+    const request = proxy.requests[0];
+    assert.equal(request.transport, transport === "websocket" ? "websocket" : "sse");
+    assert.equal(request.headers.get("chatgpt-account-id"), "probe-account-one");
+    assert.match(request.headers.get("authorization")!, /^Bearer [^.]+\.[^.]+\.$/);
+    assert.equal(request.payload.model, proxy.model.id);
+    assert.equal(request.payload.prompt_cache_key, undefined);
+    assert.equal(request.payload.previous_response_id, undefined);
+    // Built-in models can declare tools at top level or in additional_tools input items.
+    const declarations = [...((request.payload.tools ?? []) as unknown[])];
+    for (const item of request.payload.input as { type: string; tools?: unknown[] }[]) {
+      if (item.type === "additional_tools") {
+        declarations.push(...(item.tools ?? []));
+      }
+    }
+    assert.equal(declarations.length, 1);
+    assert.match(JSON.stringify(declarations), /submit_agents_classification/);
+    const cache = f.cacheDirectory();
+    assert.equal(fs.readFileSync(path.join(cache, "AGENTS.original.md"), "utf8"), source);
+    const slim = fs.readFileSync(f.agentsFile, "utf8");
+    assert.match(slim, /`sandbox-environment`/);
+    assert.ok(
+      fs
+        .readFileSync(f.skillFile, "utf8")
+        .endsWith(`${source.split("\n").slice(3, 5).join("\n")}\n`),
+    );
+    // Real auth can disappear after success; cache regeneration still needs no request.
+    proxy.state.metadata = undefined;
+    await proxy.registry.refresh({ allowNetwork: false });
+    f.context.model = undefined;
+    fs.rmSync(f.skills, { recursive: true });
+    await f.load().handlers.session_start({ reason: "startup" }, f.context);
+    assert.ok(fs.existsSync(f.skillFile));
+    assert.equal(direct.mock.calls.length, 1);
+    assert.deepEqual(await proxy.runtime.listCredentials(), []);
+  });
+}
+
+test("placeholder-backed classification defers without metadata and retries on real registry readiness", async (t) => {
+  const proxy = await placeholderFixture(t);
+  const metadata = proxy.state.metadata;
+  proxy.state.metadata = undefined;
+  await proxy.registry.refresh({ allowNetwork: false });
+  const f = fixture(t, { model: proxy.model, registry: proxy.registry });
+  const before = snapshot(f.directory);
+  await f.handlers.session_start({ reason: "startup" }, f.context);
+  assert.equal(proxy.requests.length, 0);
+  assert.deepEqual(snapshot(f.directory), before);
+  proxy.state.metadata = metadata;
+  proxy.state.events = responseEvents({
+    name: "submit_agents_classification",
+    arguments: classification(),
+  });
+  await proxy.registry.refresh({ allowNetwork: false });
+  await f.handlers.model_select({}, f.context);
+  assert.deepEqual(f.errors, []);
+  assert.ok(fs.existsSync(f.skillFile));
+  assert.equal(proxy.requests.length, 1);
+});
+
+test("placeholder-backed classification preserves guidance on a built-in authentication error", async (t) => {
+  const proxy = await placeholderFixture(t);
+  proxy.state.websocketFailure = true;
+  proxy.state.status = 401;
+  const f = fixture(t, { model: proxy.model, registry: proxy.registry });
+  const before = snapshot(f.directory);
+  await f.handlers.session_start({ reason: "startup" }, f.context);
+  assert.deepEqual(snapshot(f.directory), before);
+  assert.match(f.errors[0], /offline authentication rejected/);
+  assert.equal(proxy.requests.length, 1);
 });
