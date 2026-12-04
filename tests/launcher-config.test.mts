@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
 import { parse as parseYaml } from "yaml";
+import { copyCodexKit } from "./helpers/codex-kit.mts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -33,21 +34,80 @@ function fixture(t: TestContext) {
     ...process.env,
     HOME: home,
     XDG_CONFIG_HOME: configHome,
+    CODEX_HOME: path.join(home, ".codex"),
     XDG_STATE_HOME: path.join(dir, "state"),
     PATH: `${bin}:${process.env.PATH}`,
     MOCK_STATE: path.join(dir, "sandbox"),
     MOCK_LOG: path.join(dir, "log"),
   };
   delete env.SBX_PI_HOST_RPC_ALLOW;
+  // Synthetic, already-enrolled host account; normal launcher tests exercise real sync code.
+  const account = "probe-account-one";
+  const expiresAt = (Math.floor(Date.now() / 1000) + 3600) * 1000;
+  const payload = Buffer.from(
+    JSON.stringify({
+      exp: expiresAt / 1000,
+      "https://api.openai.com/auth": { chatgpt_account_id: account },
+    }),
+  ).toString("base64url");
+  const codex = path.join(home, ".codex");
+  const privateState = path.join(env.XDG_STATE_HOME, "sbx-pi/credentials/openai-codex");
+  // Created lazily below so diagnostics can still assert no state writes.
+  const prepareAuth = () => {
+    if (fs.existsSync(path.join(codex, "auth.json"))) {
+      return;
+    }
+    fs.mkdirSync(codex, { recursive: true });
+    fs.writeFileSync(
+      path.join(codex, "auth.json"),
+      JSON.stringify({
+        tokens: { access_token: `header.${payload}.signature`, account_id: account },
+      }),
+    );
+    fs.mkdirSync(privateState, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(privateState, "owner.json"),
+      JSON.stringify({ schemaVersion: 1, accountId: account, status: "ready" }),
+      { mode: 0o600 },
+    );
+  };
+  fs.writeFileSync(
+    path.join(bin, "busctl"),
+    `#!${process.execPath}
+const property = process.argv.at(-1);
+console.log(process.argv.includes('NameHasOwner') ? 'b true' : property === 'Collections' ? 'ao 1 "/collection"' : property === 'Items' ? 'ao 1 "/item"' : property === 'Attributes' ? 'a{ss} 1 "account" "global:openai-codex"' : 's "Docker"');
+`,
+    { mode: 0o755 },
+  );
   fs.writeFileSync(
     path.join(bin, "sbx"),
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.MOCK_LOG, JSON.stringify(args) + '\\n');
-if (args[0] === 'ls') {
+fs.appendFileSync(process.env.MOCK_LOG || ${JSON.stringify(env.MOCK_LOG)}, JSON.stringify(args) + '\\n');
+if (args[0] === '--no-input') {
+  if (args[2] === 'ls') console.log('openai-codex');
+  else if (args[2] === 'set') {
+    let input = ''; process.stdin.on('data', chunk => input += chunk);
+    process.stdin.on('end', () => { if (!input.endsWith('.signature\\n')) process.exitCode = 95; });
+  } else process.exitCode = 96;
+} else if (args[0] === 'ls') {
   if (fs.existsSync(process.env.MOCK_STATE)) console.log(fs.readFileSync(process.env.MOCK_STATE, 'utf8'));
 } else if (args[0] === 'env') {
+  if (args[1] === 'exec' && process.env.MOCK_GUEST_KIT) {
+    const kit = process.env.MOCK_GUEST_KIT;
+    const command = args.slice(args.indexOf('--') + 1);
+    const guest = command.map(arg => arg === '/opt/sbx-kit-pi/scripts/container-entrypoint' ? kit + '/scripts/container-entrypoint' : arg);
+    const result = require('node:child_process').spawnSync(guest[0], guest.slice(1), {
+      cwd: process.env.MOCK_GUEST_HOME,
+      env: { PATH: process.env.PATH, HOME: process.env.MOCK_GUEST_HOME, PI_OFFLINE: '1',
+        NODE_OPTIONS: '--import=' + kit + '/tests/helpers/codex-placeholder-cli-preload.mts',
+        SBX_PI_PROOF_TRACE: process.env.MOCK_GUEST_HOME + '/trace.jsonl', SBX_PI_PROOF_TRANSPORT: 'sse' },
+      encoding: 'utf8'
+    });
+    process.stdout.write(result.stdout || ''); process.stderr.write(result.stderr || '');
+    process.exit(result.status ?? 99);
+  }
   if (args[1] === 'plan') {
     process.stdout.write(process.env.MOCK_PLAN_OUTPUT || '');
     process.exit(Number(process.env.MOCK_PLAN_STATUS || 0));
@@ -61,11 +121,6 @@ if (args[0] === 'ls') {
       if (!arg.endsWith('.yaml')) continue;
       const value = yaml.parse(fs.readFileSync(arg, 'utf8'));
       name = value.name ?? name;
-      if (process.env.MOCK_CODEX_AUTH && value.additionalWorkspaces?.[1]) {
-        const copy = require('node:path').join(value.additionalWorkspaces[1].path, 'codex-auth.json');
-        if (fs.readFileSync(copy, 'utf8') !== fs.readFileSync(process.env.MOCK_CODEX_AUTH, 'utf8')) process.exit(91);
-        if ((fs.statSync(copy).mode & 0o777) !== 0o600) process.exit(92);
-      }
     }
     fs.writeFileSync(process.env.MOCK_STATE, name || 'parameterized-name');
   }
@@ -75,12 +130,17 @@ if (args[0] === 'ls') {
   );
   const manifest = path.join(workspace, "sbx-pi.toml");
   const global = path.join(configHome, "sbx-pi", "global.toml");
-  const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}) =>
-    spawnSync(path.join(root, "scripts/run"), args, {
+  const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}) => {
+    // Diagnostics deliberately get neither a source credential nor enrollment state.
+    if (!args.length || (args[0].startsWith("--") && !["--help"].includes(args[0]))) {
+      prepareAuth();
+    }
+    return spawnSync(path.join(root, "scripts/run"), args, {
       cwd: subdir,
       env: { ...env, ...overrides },
       encoding: "utf8",
     });
+  };
   const show = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}): ConfigReport => {
     const result = run(["config-show", ...args], overrides);
     assert.equal(result.status, 0, result.stderr);
@@ -91,8 +151,9 @@ if (args[0] === 'ls') {
       .readFileSync(env.MOCK_LOG, "utf8")
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as string[]);
-  return { dir, workspace, subdir, manifest, global, env, run, show, calls };
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args[0] !== "--no-input");
+  return { dir, workspace, subdir, manifest, global, env, run, show, calls, prepareAuth };
 }
 
 test("config-show diagnoses launcher paths without Docker or writes and matches the launch adapter", (t) => {
@@ -239,6 +300,10 @@ allow = ["network.request"]
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv[2] === '--no-input') {
+  if (process.argv[4] === 'ls') console.log('openai-codex');
+  else process.stdin.resume();
+}
 if (process.argv[2] === 'env' && process.argv[3] === 'exec') {
   const base = path.join(process.env.HOME, 'pi-sessions-backup');
   const queue = path.join(base, fs.readdirSync(base)[0], '.host-rpc.requests.jsonl');
@@ -587,7 +652,7 @@ test("inspection never creates project configuration and rejects mutation option
   assert.equal(fs.existsSync(f.env.XDG_STATE_HOME), false);
   assert.equal(fs.existsSync(path.join(f.env.HOME, "pi-sessions-backup")), false);
   assert.equal(fs.existsSync(f.env.MOCK_LOG), false);
-  for (const args of [["--recreate"], ["--import-codex-auth"], ["--", "prompt"]]) {
+  for (const args of [["--recreate"], ["--continue"], ["--", "prompt"]]) {
     const result = f.run(["plan-show", ...args]);
     assert.equal(result.status, 2);
   }
@@ -689,6 +754,7 @@ test("kit edits preserve unrelated YAML settings, comments, and file permissions
   fs.writeFileSync(file, source, { mode: 0o600 });
   // Editing from a more restrictive shell must not change existing permissions.
   fs.chmodSync(file, 0o640);
+  f.prepareAuth();
   const result = spawnSync(
     "bash",
     [
@@ -774,6 +840,10 @@ test("launcher delivers default notifications without private Pi arguments", (t)
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv[2] === '--no-input') {
+  if (process.argv[4] === 'ls') console.log('openai-codex');
+  else process.stdin.resume();
+}
 if (process.argv[2] === 'env' && process.argv[3] === 'exec') {
   const base = path.join(process.env.HOME, 'pi-sessions-backup');
   const queue = path.join(base, fs.readdirSync(base)[0], '.host-rpc.requests.jsonl');
@@ -876,7 +946,7 @@ test("explicit native layers and arguments are passed to Docker without local ex
       path.basename(root) +
       '\nworkspace: "${{ env.projectDir }}/src"\n',
   );
-  fs.writeFileSync(local, 'name: "${{ env.args.name }}"\nargs:\n  name:\n    required: true\n');
+  fs.writeFileSync(local, "name: custom\nargs:\n  name:\n    required: true\n");
   fs.writeFileSync(argsFile, "name=custom\n");
   const args = [
     "--env",
@@ -890,7 +960,7 @@ test("explicit native layers and arguments are passed to Docker without local ex
   ];
   const config = f.show(args);
   assert.deepEqual(config.environmentFiles, [base, local]);
-  assert.equal(config.sandboxName, null, "Docker resolves parameterized names");
+  assert.equal(config.sandboxName, "custom");
   assert.deepEqual(config.nativeArguments, [
     "--env-arg",
     "name=custom",
@@ -906,6 +976,18 @@ test("explicit native layers and arguments are passed to Docker without local ex
     assert.equal(call.includes("--name"), false);
     assert.ok(call.indexOf(base) < call.indexOf(local));
   }
+});
+
+test("parameterized launch refuses before synchronization because existing auth cannot be verified", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(
+    path.join(f.subdir, "sbxenv.yaml"),
+    'schemaVersion: "1"\nname: "${{ env.args.name }}"\n',
+  );
+  const result = f.run(["--env-arg", "name=example"], { SBX_PI_HOST_RPC_ALLOW: "off" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /literal environment name/);
+  assert.deepEqual(f.calls(), [["ls", "-q"]]);
 });
 
 test("plan-show delegates to Docker without starting Pi or creating session directories", (t) => {
@@ -1025,7 +1107,7 @@ test("supplemental allowed hosts become sandbox-only permissions and require rec
   assert.equal(f.run(["--allow-host", "other.example"]).status, 2);
   fs.writeFileSync(f.manifest, 'schema_version = 1\n[network]\nallow = ["other.example"]');
   const attached = f.run();
-  assert.equal(attached.status, 0, attached.stderr);
+  assert.equal(attached.status, 2, attached.stderr);
   assert.match(attached.stderr, /supplemental network settings changed/);
   const recreated = f.run(["--recreate"]);
   assert.equal(recreated.status, 0, recreated.stderr);
@@ -1040,41 +1122,85 @@ test("supplemental allowed hosts become sandbox-only permissions and require rec
   assert.equal(f.run().status, 2);
 });
 
-test("native Codex import mounts only a temporary private copy and is creation-only", (t) => {
+test("launch passes only finite metadata to the guest with no credential or private-state mount", (t) => {
   const f = fixture(t);
-  fs.writeFileSync(path.join(f.workspace, "sbxenv.yaml"), 'schemaVersion: "1"\n');
-  const codexHome = path.join(f.dir, "codex");
-  fs.mkdirSync(codexHome);
-  const auth = JSON.stringify({
-    tokens: { access_token: "private-token", refresh_token: "private-refresh" },
-  });
-  fs.writeFileSync(path.join(codexHome, "auth.json"), auth);
-  const result = f.run(["--import-codex-auth"], {
-    CODEX_HOME: codexHome,
-    MOCK_CODEX_AUTH: path.join(codexHome, "auth.json"),
-    SBX_PI_HOST_RPC_ALLOW: "off",
-  });
+  const result = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
   assert.equal(result.status, 0, result.stderr);
-  const provision = f.calls().find((call) => call[0] === "env" && call[1] === "run");
-  assert.ok(provision);
-  const content = fs.readFileSync(provision[3], "utf8");
-  assert.equal(content.includes("private-token"), false);
-  const mounts = parseYaml(content).additionalWorkspaces;
-  assert.equal(mounts[1].readOnly, undefined, "entrypoint must be able to remove the private copy");
-  assert.notEqual(mounts[1].path, codexHome);
-  assert.equal(fs.existsSync(path.join(mounts[1].path, "codex-auth.json")), false);
-  assert.equal(fs.readFileSync(path.join(codexHome, "auth.json"), "utf8"), auth);
-  const refused = f.run(["--import-codex-auth"], { CODEX_HOME: codexHome });
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /use --recreate to import/);
-  const failed = f.run(["--recreate", "--import-codex-auth"], {
-    CODEX_HOME: codexHome,
-    MOCK_FAIL: "1",
-    SBX_PI_HOST_RPC_ALLOW: "off",
-  });
-  assert.equal(failed.status, 1);
-  assert.equal(fs.existsSync(path.join(mounts[1].path, "codex-auth.json")), false);
-  assert.equal(fs.readFileSync(path.join(codexHome, "auth.json"), "utf8"), auth);
+  const calls = f.calls();
+  const provision = calls.find((call) => call[1] === "run")!;
+  const overlay = parseYaml(fs.readFileSync(provision[3], "utf8"));
+  assert.deepEqual(overlay.additionalWorkspaces, [{ path: f.show().sessionDirectory }]);
+  const attach = calls.find((call) => call[1] === "exec")!;
+  const handoff = JSON.parse(
+    attach.find((arg) => arg.startsWith("SBX_PI_CODEX_METADATA="))!.split("=", 2)[1],
+  );
+  assert.deepEqual(Object.keys(handoff).sort(), ["accountId", "expiresAt", "schemaVersion"]);
+  assert.equal(handoff.accountId, "probe-account-one");
+  assert.ok(Number.isSafeInteger(handoff.expiresAt) && handoff.expiresAt > Date.now());
+  assert.doesNotMatch(
+    JSON.stringify(calls) + result.stdout + result.stderr,
+    /header\.|\.signature|access_token|refresh_token/,
+  );
+});
+
+test("normal launch synchronizes a synthetic host snapshot and reaches the production guest entrypoint", (t) => {
+  const f = fixture(t);
+  f.prepareAuth();
+  const source = fs.readFileSync(path.join(f.env.CODEX_HOME!, "auth.json"));
+  const kit = path.join(f.dir, "guest-kit");
+  const home = path.join(f.dir, "guest-home");
+  fs.mkdirSync(home);
+  copyCodexKit(kit, path.join(root, "node_modules"), root);
+  const result = f.run(
+    ["--print", "--offline", "--no-session", "--no-mcp", "--no-tools", "offline prompt"],
+    {
+      SBX_PI_HOST_RPC_ALLOW: "off",
+      MOCK_GUEST_KIT: kit,
+      MOCK_GUEST_HOME: home,
+    },
+  );
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.stdout.trim(), "offline ok");
+  const trace = fs.readFileSync(path.join(home, "trace.jsonl"), "utf8");
+  assert.match(trace, /"type":"request","transport":"sse"/);
+  assert.doesNotMatch(trace, /blocked-network|access_token|refresh_token|\.signature/);
+  assert.deepEqual(fs.readFileSync(path.join(f.env.CODEX_HOME!, "auth.json")), source);
+  assert.equal(fs.existsSync(path.join(home, ".codex")), false);
+  assert.doesNotMatch(JSON.stringify(f.calls()), /header\.|\.signature|access_token|refresh_token/);
+});
+
+test("an old or unrecorded existing sandbox stops before synchronization, execution or removal", (t) => {
+  const f = fixture(t);
+  const report = f.show();
+  fs.writeFileSync(f.env.MOCK_STATE, report.sandboxName!);
+  const assertStopped = () => {
+    const result = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /authentication is old or unverified/);
+    const calls = fs
+      .readFileSync(f.env.MOCK_LOG, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(calls, [["ls", "-q"]]);
+    assert.equal(fs.readFileSync(f.env.MOCK_STATE, "utf8"), report.sandboxName);
+  };
+  assertStopped();
+  fs.rmSync(f.env.MOCK_STATE);
+  assert.equal(f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" }).status, 0);
+  const directory = path.join(f.env.XDG_STATE_HOME, "sbx-pi/sandboxes");
+  const stateFile = path.join(
+    directory,
+    fs.readdirSync(directory).find((name) => name.endsWith(".json"))!,
+  );
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ ...state, baseKitFingerprint: "old-passthrough-kit" }),
+  );
+  fs.writeFileSync(path.join(f.env.CODEX_HOME!, "auth.json"), "not-json");
+  fs.writeFileSync(f.env.MOCK_LOG, "");
+  assertStopped();
 });
 
 test("projects reject TOML kits and unsupported agents before Docker without rewriting files", (t) => {

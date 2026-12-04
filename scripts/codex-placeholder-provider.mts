@@ -1,13 +1,14 @@
-// Offline compatibility candidate only. Not loaded by the kit or installed image.
+// Pi's bearer adapter only. Docker owns substitution; built-in transports stay intact.
 import type { Provider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { codexCredentialMetadata } from "./codex-credential-metadata.mts";
 
 export interface PlaceholderMetadata {
   accountId: string;
   expiresAt: number;
 }
 
-const source = "Docker-managed Codex OAuth (offline proof)";
+const source = "Docker-managed Codex OAuth";
 
 export function placeholderProvider(
   readMetadata: () => PlaceholderMetadata | undefined,
@@ -15,17 +16,11 @@ export function placeholderProvider(
 ): Provider {
   const builtin = builtinProviders().find((provider) => provider.id === "openai-codex");
   if (!builtin) {
-    throw new Error("The built-in Codex provider is required for the offline proof");
+    throw new Error("The built-in Codex provider is required");
   }
   const metadata = () => {
     const value = readMetadata();
-    return value &&
-      typeof value.accountId === "string" &&
-      /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/.test(value.accountId) &&
-      Number.isSafeInteger(value.expiresAt) &&
-      Math.floor(value.expiresAt / 1000) > Math.floor(now() / 1000)
-      ? value
-      : undefined;
+    return value ? codexCredentialMetadata({ schemaVersion: 1, ...value }, now()) : undefined;
   };
   return {
     ...builtin,

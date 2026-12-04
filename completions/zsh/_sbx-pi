@@ -13,7 +13,6 @@ descriptions=(
   --env-args-file 'Load declared arguments from a file'
   --allow-host 'Replace supplemental allowed hosts (repeatable)'
   --recreate 'Replace the sandbox; discard sandbox-local changes'
-  --import-codex-auth 'Copy the host Codex login when creating a sandbox'
   --replace 'Replace an existing kit alias'
 )
 if (( CURRENT == 2 )); then

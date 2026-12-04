@@ -2,31 +2,24 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { placeholderProvider } from "./codex-placeholder-provider.mts";
 
-export default async function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI) {
   const record = (event: object) =>
     fs.appendFileSync(process.env.SBX_PI_PROOF_TRACE!, `${JSON.stringify(event)}\n`);
-  const state = process.env.SBX_PI_PROOF_METADATA;
-  const metadata =
-    state === "missing"
-      ? undefined
-      : {
-          accountId: "probe-account-one",
-          expiresAt: state === "expired" ? Date.now() - 1_000 : Date.now() + 60_000,
-        };
-  const provider = placeholderProvider(() => metadata);
-  // Exercise an awaited asynchronous factory, not registration from a late hook.
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  pi.registerProvider(provider);
-  record({ type: "registered" });
   const snapshot = (type: string, ctx: ExtensionContext) => {
     const effective = ctx.modelRegistry.getProvider("openai-codex");
     assert.equal(effective?.auth.oauth, undefined);
-    assert.equal(effective?.baseUrl, provider.baseUrl);
+    assert.equal(effective?.baseUrl, "https://chatgpt.com/backend-api");
     if (ctx.model) {
-      assert.equal(ctx.model.provider, "openai-codex");
-      assert.ok(provider.getModels().some((model) => model.id === ctx.model!.id));
+      assert.equal(
+        ctx.model.provider,
+        "openai-codex",
+        JSON.stringify({
+          error: ctx.modelRegistry.getError(),
+          status: ctx.modelRegistry.getProviderAuthStatus("openai-codex"),
+        }),
+      );
+      assert.ok(effective?.getModels().some((model) => model.id === ctx.model!.id));
     }
     record({
       type,

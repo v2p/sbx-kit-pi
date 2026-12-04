@@ -79,7 +79,7 @@ export function environmentOverlayFile(config: ResolvedConfig): string {
   );
 }
 
-export function writeEnvironmentOverlay(config: ResolvedConfig, importDir: string | null): string {
+export function writeEnvironmentOverlay(config: ResolvedConfig): string {
   const file = environmentOverlayFile(config);
   const directory = path.dirname(file);
   const agent = path.basename(config.baseKitDirectory);
@@ -104,11 +104,6 @@ export function writeEnvironmentOverlay(config: ResolvedConfig, importDir: strin
   }
   if (metadata.name === undefined) {
     overlay.name = config.sandboxName;
-  }
-  // The entrypoint deletes the staged credential immediately after importing it.
-  // Only this private copy is writable; the original Codex file is never mounted.
-  if (importDir) {
-    overlay.additionalWorkspaces.push({ path: importDir });
   }
   // Keep the path stable across launches: Docker records approval by environment
   // identity, including ordered file paths. Never write into the agent workspace.

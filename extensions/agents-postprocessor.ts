@@ -375,7 +375,7 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
       if (!authNoticeShown) {
         ctx.ui.notify(
-          "Docker Sandbox AGENTS.md classification will run after /login openai-codex and model selection.",
+          "Docker Sandbox AGENTS.md classification needs host Codex synchronization via sbx-pi and model selection.",
           "info",
         );
         authNoticeShown = true;
@@ -408,7 +408,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
         ctx.ui.notify(
-          "Docker Sandbox AGENTS.md classification will run after /login openai-codex and model selection.",
+          "Docker Sandbox AGENTS.md classification needs host Codex synchronization via sbx-pi and model selection.",
           "info",
         );
         authNoticeShown = true;

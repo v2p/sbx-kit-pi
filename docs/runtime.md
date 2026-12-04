@@ -98,10 +98,11 @@ and leave the current file unchanged. Cancellation or session shutdown aborts th
 request without applying its result; edits made while classification is running
 are not overwritten.
 
-To pick up extension changes, rebuild the image and recreate the sandbox.
-Repeating OAuth login is unnecessary unless Pi reports missing authentication.
+To pick up extension changes, deploy a rebuilt image and approve recreation after
+saving sandbox-local data. Missing Codex auth needs host synchronization and a
+relaunch, not a guest OAuth login.
 
-## Persistence and credential import
+## Persistence and host-owned credentials
 
 The launcher mounts a workspace-specific host session directory and passes it
 to Pi with `--session-dir`:
@@ -115,11 +116,22 @@ The workspace-path hash avoids collisions and is also part of the sandbox name:
 sandbox under `~/.pi/agent/`. Additional mounts are fixed at sandbox creation;
 recreate an existing sandbox to change them.
 
-For Codex import, the launcher stages a private copy of the host auth file.
-The container extracts only access token, refresh token, expiration, and account
-ID into Pi's auth file. The entrypoint and host launcher remove the staged copy.
-Pi refreshes its own credential afterward, without updating Codex CLI's file.
+The host launcher reads Codex's current access-token snapshot and updates one
+global Docker service using stdin. Only account ID and finite expiration are
+passed to the entrypoint as `SBX_PI_CODEX_METADATA` process metadata; no auth file
+or private synchronization directory is mounted. Before starting Pi, the wrapper
+checks the selected agent directory (using Pi's own `--agent-dir` parser) and
+refuses an existing Codex record without refreshing, deleting or replacing it.
+Unrelated credentials and settings are preserved.
 
-Docker Sandbox OAuth bindings can restore host-stored credentials after
-recreation. A Codex-imported credential is sandbox-local after import; seed it
-again with `--recreate --import-codex-auth` if needed.
+The bundled `codex-auth.ts` registers a narrow bearer adapter before startup model
+selection. Pi's built-in Codex implementation decodes the account claim from an
+unsigned nonsecret placeholder, then makes normal SSE/WebSocket requests. Docker
+replaces the bearer outside the guest. The resolver rechecks expiry on each
+request; neither Pi nor the kit refreshes it. Codex alone owns host login/refresh.
+To pick up a refreshed host snapshot and metadata, relaunch via `sbx-pi`.
+
+This checkout integration is fixture-tested, not a deployed/live-authentication
+claim. See the [remaining validation plan](credential-proxy-plan.md) and
+[host sync contract](credential-sync.md), including global account consistency,
+uncertain writes and established-connection limitations.

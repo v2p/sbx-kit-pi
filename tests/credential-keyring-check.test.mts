@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { findServiceKeyringRecord, probeName } from "../scripts/credential-keyring-check.mts";
+import {
+  findServiceKeyringRecord,
+  probeName,
+  serviceKeyringFailureSummary,
+} from "../scripts/credential-keyring-check.mts";
 
 const checker = fileURLToPath(new URL("../scripts/credential-keyring-check.mts", import.meta.url));
 const root = "/org/freedesktop/secrets";
@@ -118,6 +122,35 @@ test("metadata diagnostics accept wrapped lists and report only safe stages/coun
   assert.throws(() => findServiceKeyringRecord(probeName, () => `ao 2 "${collection}"`), {
     message: "Service.Collections: incomplete Secret Service object list (declared 2, parsed 1)",
   });
+});
+
+test("shared metadata failure summaries expose only locally constructed safe diagnostics", () => {
+  const marker = "PRIVATE_KEYRING_DATA_MUST_NOT_BE_PRINTED";
+  for (const error of [new Error(marker), { message: marker }, marker, null]) {
+    assert.equal(serviceKeyringFailureSummary(error), "metadata read failed (details suppressed)");
+  }
+  for (const [read, expected] of [
+    [
+      () => {
+        throw new Error(marker);
+      },
+      "Service.Collections: metadata read failed (details suppressed)",
+    ],
+    [
+      () => `ao 2 "${collection}"`,
+      "Service.Collections: incomplete Secret Service object list (declared 2, parsed 1)",
+    ],
+  ] as const) {
+    try {
+      findServiceKeyringRecord("openai-codex", read);
+      assert.fail("invalid metadata must fail");
+    } catch (error) {
+      const summary = serviceKeyringFailureSummary(error);
+      assert.equal(summary, expected);
+      assert.equal(summary.includes(marker), false);
+      assert.equal(summary.includes(collection), false);
+    }
+  }
 });
 
 test("CLI reads metadata only and never prints unrelated metadata or busctl error bodies", () => {

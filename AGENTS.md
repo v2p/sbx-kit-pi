@@ -4,9 +4,10 @@ This repository is `sbx-kit-pi`: a Docker Sandbox kit that launches the Pi codin
 
 ## Key files
 
-- `sbx-kit-pi.yaml` defines the v3 workload kit: OAuth, network, agent-context, and sbx capabilities, plus an inline build using the published custom sandbox image. Workload identity comes from its consumption reference; local launches use the checkout directory name.
+- `sbx-kit-pi.yaml` defines the v3 workload kit: Docker-managed bearer injection, network, agent-context, and sbx capabilities, plus an inline build using the published custom sandbox image. Workload identity comes from its consumption reference; local launches use the checkout directory name.
 - `Dockerfile` builds the custom sandbox image with Pi and bundled extensions under `/opt/sbx-kit-pi/extensions/`, runtime safety environment, and the `scripts/container-entrypoint` launch command. The entrypoint owns the provider, model, and extension defaults.
 - `runtime/package.json` and its lockfile define the image's production Pi install. Keep its Pi version aligned with the root development package; the image uses modular `dist/cli.js`, not the prebuilt bundle.
+- `scripts/codex-credential-sync.mts` reads the host Codex snapshot and updates one global Docker secret; only account/expiry metadata enters the guest. `extensions/codex-auth.ts` preserves Pi's native Codex transports through a nonsecret bearer adapter. No guest OAuth/import fallback; see `docs/credential-proxy-plan.md` for deployment gates.
 - `scripts/run` is the host launcher. It derives a workspace-specific sandbox/session name and runs or attaches via `sbx run`; Docker Sandbox pulls the published custom image.
 - `extensions/agents-postprocessor.ts` preprocesses Docker Sandbox-generated `AGENTS.md` files into slim guidance and skills using an isolated, in-process request through the active session's model registry.
 - `tests/spec.test.mts` contains static tests for the kit contract.

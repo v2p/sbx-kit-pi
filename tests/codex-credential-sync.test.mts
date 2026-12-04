@@ -6,7 +6,8 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { credentialCommand, syncCodexCredential } from "../scripts/codex-credential-sync.mts";
+import { syncCodexCredential } from "../scripts/codex-credential-sync.mts";
+import { credentialCommand } from "../scripts/host-credential-command.mts";
 import { codexCredentialMetadata } from "../scripts/codex-credential-metadata.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -103,6 +104,8 @@ async function main() {
     if (state.mode === 'all-read-error' && !args.includes('--global')) {
       console.log('openai-codex'); console.error(${JSON.stringify(privateError)}); process.exit(1);
     }
+    if (state.mode === 'listing-fallback') console.error('No keychain: credentials stored on disk');
+    if (state.mode === 'wrong-name') return console.log('unexpected-service');
     if (state.present) console.log('openai-codex');
     if (!args.includes('--global')) for (const name of state.overrides || []) console.log(name);
     return;
@@ -426,32 +429,41 @@ test("initial consent, global ownership, scoped overrides and account switching 
   }
 });
 
-test("all-scopes read failure refuses enrollment and owned updates before mutation, preserving ready state", (t) => {
-  for (const enrolled of [false, true]) {
-    const f = fixture(t);
-    if (enrolled) {
-      f.enroll();
-    }
-    const before = f.events().filter((event) => event.kind === "set").length;
-    const source = fs.readFileSync(f.source);
-    const owner = enrolled ? fs.readFileSync(f.owner) : undefined;
-    const metadata = enrolled ? fs.readFileSync(f.metadata) : undefined;
-    f.configure({ mode: "all-read-error" });
-    const native = f.native();
-    const result = f.run(enrolled ? [] : ["--enroll"]);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Host credential command failed; output withheld/);
-    assert.equal(result.stderr.includes("global secret may have changed"), false);
-    f.checkOutput(result);
-    assert.equal(f.events().filter((event) => event.kind === "set").length, before);
-    assert.deepEqual(f.native(), native);
-    assert.deepEqual(fs.readFileSync(f.source), source);
-    if (enrolled) {
-      assert.deepEqual(fs.readFileSync(f.owner), owner);
-      assert.deepEqual(fs.readFileSync(f.metadata), metadata);
-    } else {
-      assert.equal(fs.existsSync(f.owner), false);
-      assert.equal(fs.existsSync(f.metadata), false);
+test("failed, unexpected and disk-fallback listings refuse enrollment and updates before mutation", (t) => {
+  for (const mode of ["all-read-error", "wrong-name", "listing-fallback"]) {
+    for (const enrolled of [false, true]) {
+      const f = fixture(t);
+      if (enrolled) {
+        f.enroll();
+      }
+      const before = f.events().filter((event) => event.kind === "set").length;
+      const source = fs.readFileSync(f.source);
+      const owner = enrolled ? fs.readFileSync(f.owner) : undefined;
+      const metadata = enrolled ? fs.readFileSync(f.metadata) : undefined;
+      f.configure({ mode });
+      const native = f.native();
+      const result = f.run(enrolled ? [] : ["--enroll"]);
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stderr,
+        mode === "all-read-error"
+          ? /Host credential command failed; output withheld/
+          : mode === "wrong-name"
+            ? /Scoped service overrides or ambiguous secret listings/
+            : /Docker reported disk fallback/,
+      );
+      assert.equal(result.stderr.includes("global secret may have changed"), false);
+      f.checkOutput(result);
+      assert.equal(f.events().filter((event) => event.kind === "set").length, before);
+      assert.deepEqual(f.native(), native);
+      assert.deepEqual(fs.readFileSync(f.source), source);
+      if (enrolled) {
+        assert.deepEqual(fs.readFileSync(f.owner), owner);
+        assert.deepEqual(fs.readFileSync(f.metadata), metadata);
+      } else {
+        assert.equal(fs.existsSync(f.owner), false);
+        assert.equal(fs.existsSync(f.metadata), false);
+      }
     }
   }
 });

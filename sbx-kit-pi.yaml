@@ -2,10 +2,10 @@
 schemaVersion: "3"
 kind: workload
 displayName: Pi (OpenAI Codex)
-description: Pi coding agent configured for OpenAI Codex OAuth
+description: Pi with host-owned Codex OAuth and Docker-managed bearer injection
 
 build: |
-  FROM docker.io/vposvistelik/sbx-kit-pi:0.9.0
+  FROM docker.io/vposvistelik/sbx-kit-pi:0.10.0
 
 capabilities:
   - type: com.docker.sandbox/sbx@1
@@ -25,27 +25,16 @@ capabilities:
     config:
       runtime:
         allow:
-          - auth.openai.com
           - chatgpt.com
   - type: com.docker.sandbox/credential@1
-    description: OAuth credentials used by Pi's OpenAI Codex provider
+    description: Host Codex access-token snapshot; never rendered into the guest
     config:
       service: openai-codex
       phase: runtime
-      oauth:
-        tokenEndpoint:
-          host: auth.openai.com
-          path: /oauth/token
-        credentialFile:
-          path: "~/.pi/agent/auth.json"
-          structure:
-            openai-codex:
-              type: oauth
-              access: "{{.AccessToken}}"
-              refresh: "{{.RefreshToken}}"
-              expires: "{{.ExpiresAt}}"
-        responseFields:
-          accessToken: access_token
-          refreshToken: refresh_token
-          expiresIn: expires_in
-        passthrough: true
+      apiKey:
+        name: SBX_PI_CODEX_SENTINEL
+        proxyManaged: true
+        inject:
+          - domain: chatgpt.com
+            header: Authorization
+            format: "Bearer %s"

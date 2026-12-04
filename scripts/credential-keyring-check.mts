@@ -7,7 +7,7 @@ type ReadProperty = (object: string, iface: string, property: string) => string;
 type Trace = (summary: string) => void;
 class MetadataCheckError extends Error {}
 
-function safeFailure(error: unknown): string {
+export function serviceKeyringFailureSummary(error: unknown): string {
   // Only errors constructed here contain safe, fixed diagnostics. Never forward
   // an arbitrary exception message, busctl stderr, label, attribute or object path.
   return error instanceof MetadataCheckError
@@ -89,7 +89,7 @@ export function findServiceKeyringRecord(
     try {
       return read(object, iface, property);
     } catch (error) {
-      throw new MetadataCheckError(`${stage}: ${safeFailure(error)}`);
+      throw new MetadataCheckError(`${stage}: ${serviceKeyringFailureSummary(error)}`);
     }
   };
   const collections = objectPaths(
@@ -224,7 +224,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
     } catch (error) {
       console.error(
-        `INCONCLUSIVE: ${safeFailure(error)}. No secret values were requested.\nDo not answer y based on this check; share this summary, not keyring values.`,
+        `INCONCLUSIVE: ${serviceKeyringFailureSummary(error)}. No secret values were requested.\nDo not answer y based on this check; share this summary, not keyring values.`,
       );
       process.exitCode = 1;
     }

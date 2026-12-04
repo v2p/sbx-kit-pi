@@ -26,13 +26,14 @@ RUN npm ci --prefix /opt/sbx-kit-pi/runtime --omit=dev --ignore-scripts --no-aud
 
 COPY --chown=1000:1000 extensions/ /opt/sbx-kit-pi/extensions/
 COPY --chown=1000:1000 skills/ /opt/sbx-kit-pi/skills/
-COPY --chown=1000:1000 scripts/container-entrypoint scripts/import-codex-auth.mts scripts/host-rpc-protocol.mts scripts/runtime-validation.mts scripts/node-environment scripts/check-pi-runtime.mts /opt/sbx-kit-pi/scripts/
+COPY --chown=1000:1000 scripts/container-entrypoint scripts/codex-guest-start.mts scripts/codex-placeholder-provider.mts scripts/codex-credential-metadata.mts scripts/host-rpc-protocol.mts scripts/runtime-validation.mts scripts/node-environment scripts/check-pi-runtime.mts /opt/sbx-kit-pi/scripts/
 
 # Applies to Pi and subsequent Bash tool calls, preserving caller NODE_OPTIONS.
 RUN printf '\n. /opt/sbx-kit-pi/scripts/node-environment\n' | sudo tee -a /etc/sandbox-persistent.sh >/dev/null
 
 RUN chmod 0644 /opt/sbx-kit-pi/scripts/node-environment \
+        /opt/sbx-kit-pi/extensions/codex-auth.ts \
         /opt/sbx-kit-pi/extensions/agents-postprocessor.ts \
         /opt/sbx-kit-pi/extensions/host-rpc.ts \
         /opt/sbx-kit-pi/extensions/token-usage.ts \
-    && chmod 0755 /opt/sbx-kit-pi/scripts/container-entrypoint /opt/sbx-kit-pi/scripts/import-codex-auth.mts
+    && chmod 0755 /opt/sbx-kit-pi/scripts/container-entrypoint

@@ -1,7 +1,7 @@
 # Synthetic host credential probe
 
-This is a prerequisite experiment for `credential-proxy-plan.md`, not the Pi
-authentication implementation. It uses no Codex/OpenAI credentials or external
+This is the runbook for the synthetic Docker experiment, not part of Pi startup.
+The baseline has already been observed; no rerun is needed for offline integration. It uses no Codex/OpenAI credentials or external
 echo service. The host owner has approved the baseline disposable sandbox,
 global synthetic service secret, and local endpoint named
 `sbx-pi-credential-probe`. The optional scope-listing check adds a scoped secret

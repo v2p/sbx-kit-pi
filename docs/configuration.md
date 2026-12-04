@@ -65,21 +65,21 @@ approval. The launcher never supplies `--force` for planning or provisioning.
 Launch uses `sbx env run --detach`, followed by `sbx env exec` with the kit's
 entrypoint and Pi arguments, since native `env run` has no agent argument
 passthrough. An interactive terminal is allocated when stdin/stdout are terminals.
-Verify this flow on the host's experimental `sbx` release, including OAuth login
-and session environment values.
+Launch requires a literal native sandbox name so existing authentication can be
+checked before synchronizing. Parameterized names remain supported in plans.
+The entrypoint receives only nonsecret account/expiry process metadata; no auth
+file or private synchronization state is mounted.
 
 ## Explicit host credential synchronization
 
-`sbx-pi credential-sync [--enroll]` is an explicit host-only development action,
-not yet part of ordinary launch authentication. It bypasses project discovery,
-TOML/YAML loading, host RPC startup and sandbox provisioning. It uses Codex's
-host auth file and private global service state; it accepts no project, scope or
-manual token arguments. `--enroll` approves initial storage, not adoption of an
-unowned secret or account switching. See the [contract, safety boundaries and
-remaining host gates](credential-sync.md) before considering real enrollment.
-Help and completions never read credentials or call native secret commands.
-The current guest OAuth/import flow remains unchanged pending the single-path
-production cutover.
+`sbx-pi credential-sync [--enroll]` runs host synchronization without starting Pi
+or loading project configuration/RPC. Ordinary launches call the same code after
+explicit first enrollment. Only the access token reaches Docker's secret store;
+successful stdout is nonsecret account/expiry JSON. No project, sandbox scope or
+manual token arguments are accepted. `--enroll` does not adopt an unowned secret
+or authorize account switching. See the [remaining host gates](credential-sync.md)
+before real use: this checkout has not been deployed or live-validated.
+Help, completion, config and planning never read credentials or synchronize.
 
 ## Launcher diagnostics and Docker plans
 
@@ -139,13 +139,14 @@ all printed YAML paths in order and the same environment arguments.
 
 Planning can create/refresh private adapter and network-kit files outside the
 workspace. It never creates project YAML or session directories, applies or
-approves a Docker plan, executes lifecycle/RPC handlers, imports credentials, or
-starts Pi. It rejects `--recreate`, `--import-codex-auth`, Pi arguments and kit edits;
+approves a Docker plan, executes lifecycle/RPC handlers, synchronizes credentials,
+or starts Pi. It rejects `--recreate`, Pi arguments and kit edits;
 `config-show` also rejects launch-only options and kit edits.
 
 Docker's plan is a **change preview**, not a complete effective-config dump or
 runtime monitor; unchanged/approved entries can be omitted. Workspace, kit, port,
-credential and resource changes take effect on recreation. Local kit contents and
+credential-routing and resource changes take effect on recreation. Secret-value
+updates apply to new requests without recreation; Local kit contents and
 mutable references may change without a detectable plan difference. See Docker's
 [plan semantics](https://docs.docker.com/ai/sandboxes/configuration/environment-files/#review-an-environment-plan).
 
@@ -166,8 +167,9 @@ hosts. With an existing literal-name sandbox, explicit overrides require
 mixin, granting the listed hosts during both installation and runtime, scoped
 to the sandbox rather than global policy. Docker still enforces
 deny rules and organization governance. Removing a host requires recreation;
-removing the list does not remove the base kit's OAuth hosts or permissions from
-other kits. The launcher warns when recorded Pi-kit/network settings differ.
+removing the list does not remove the base kit's Codex host or permissions from
+other kits. Launch refuses changed or unverified recorded Pi-kit/network settings
+until explicit recreation; it does not silently attach to an old auth path.
 
 Only project TOML can declare supplemental network permissions; personal config
 cannot silently inject them. Unknown TOML settings, invalid values,

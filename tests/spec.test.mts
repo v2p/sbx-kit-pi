@@ -41,46 +41,6 @@ test("uses a v3 workload with tier-agnostic OpenAI Codex naming", () => {
   assert.doesNotMatch(source, /ChatGPT (?:Plus|Pro)/i);
 });
 
-test("the image entrypoint applies Pi defaults and preserves caller overrides", () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sbx-pi-entrypoint-"));
-  let result;
-  try {
-    fs.writeFileSync(
-      path.join(directory, "pi"),
-      "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n",
-      { mode: 0o755 },
-    );
-    result = spawnSync(
-      path.join(root, "scripts/container-entrypoint"),
-      ["--model", "custom-model", "prompt with spaces"],
-      {
-        env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
-        encoding: "utf8",
-      },
-    );
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), [
-    "--provider",
-    "openai-codex",
-    "--model",
-    "gpt-6.1-sol",
-    "--extension",
-    "/opt/sbx-kit-pi/extensions/agents-postprocessor.ts",
-    "--extension",
-    "/opt/sbx-kit-pi/extensions/host-rpc.ts",
-    "--extension",
-    "/opt/sbx-kit-pi/extensions/token-usage.ts",
-    "--skill",
-    "/opt/sbx-kit-pi/skills/host-git-commit",
-    "--model",
-    "custom-model",
-    "prompt with spaces",
-  ]);
-});
-
 test("keeps Pi and its security overrides aligned between tests and the image", () => {
   const imageVersion = dockerfile.match(/^ARG PI_AGENT_VERSION=(.+)$/m)?.[1];
   assert.equal(imageVersion, packageMetadata.devDependencies["@earendil-works/pi-coding-agent"]);
@@ -164,31 +124,18 @@ test("the host commit skill is discoverable when distributed independently", () 
 
 test("keeps the network allowlist minimal and explicit", () => {
   assert.deepEqual(capability("network-policy").config, {
-    runtime: { allow: ["auth.openai.com", "chatgpt.com"] },
+    runtime: { allow: ["chatgpt.com"] },
   });
 });
 
-test("keeps the OAuth binding and protected credential file intact", () => {
-  const binding = capability("credential").config;
-  assert.equal(binding.service, "openai-codex");
-  assert.equal(binding.phase, "runtime");
-  assert.equal(binding.oauth.passthrough, true);
-  assert.deepEqual(binding.oauth.tokenEndpoint, {
-    host: "auth.openai.com",
-    path: "/oauth/token",
-  });
-  assert.deepEqual(binding.oauth.responseFields, {
-    accessToken: "access_token",
-    refreshToken: "refresh_token",
-    expiresIn: "expires_in",
-  });
-  assert.equal(binding.oauth.credentialFile.path, "~/.pi/agent/auth.json");
-  assert.deepEqual(binding.oauth.credentialFile.structure, {
-    "openai-codex": {
-      type: "oauth",
-      access: "{{.AccessToken}}",
-      refresh: "{{.RefreshToken}}",
-      expires: "{{.ExpiresAt}}",
+test("uses Docker bearer injection without guest credential rendering or OAuth refresh", () => {
+  assert.deepEqual(capability("credential").config, {
+    service: "openai-codex",
+    phase: "runtime",
+    apiKey: {
+      name: "SBX_PI_CODEX_SENTINEL",
+      proxyManaged: true,
+      inject: [{ domain: "chatgpt.com", header: "Authorization", format: "Bearer %s" }],
     },
   });
 });
@@ -258,61 +205,6 @@ test("launcher help works without dependencies, configuration, or Docker", () =>
     assert.match(result.stdout, /--recreate/);
     assert.match(result.stdout, /discard sandbox-local changes/);
     assert.equal(result.stderr, "");
-  }
-});
-
-test("imports a Codex CLI OAuth credential into Pi's auth format", () => {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "sbx-kit-pi-convert-auth-"));
-  const sourcePath = path.join(temporary, "codex-auth.json");
-  const targetPath = path.join(temporary, "pi", "auth.json");
-  const expires = 1_800_000_000;
-  const payload = Buffer.from(
-    JSON.stringify({
-      exp: expires,
-      "https://api.openai.com/auth": { chatgpt_account_id: "account-from-claim" },
-    }),
-  ).toString("base64url");
-  const access = `header.${payload}.signature`;
-
-  fs.writeFileSync(
-    sourcePath,
-    JSON.stringify({
-      tokens: {
-        access_token: access,
-        refresh_token: "refresh-token",
-        account_id: "account-from-file",
-      },
-    }),
-    { mode: 0o600 },
-  );
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(
-    targetPath,
-    JSON.stringify({
-      anthropic: { type: "api_key", key: "existing-key" },
-    }),
-  );
-
-  try {
-    const result = spawnSync(
-      process.execPath,
-      [path.join(root, "scripts", "import-codex-auth.mts"), sourcePath, targetPath],
-      { encoding: "utf8" },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(fs.readFileSync(targetPath, "utf8")), {
-      anthropic: { type: "api_key", key: "existing-key" },
-      "openai-codex": {
-        type: "oauth",
-        access,
-        refresh: "refresh-token",
-        expires: expires * 1000,
-        accountId: "account-from-file",
-      },
-    });
-    assert.equal(fs.statSync(targetPath).mode & 0o777, 0o600);
-  } finally {
-    fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
 

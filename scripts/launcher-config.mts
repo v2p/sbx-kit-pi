@@ -438,7 +438,7 @@ try {
           );
         }
       }
-      const overlay = writeEnvironmentOverlay(config, args[1] || null);
+      const overlay = writeEnvironmentOverlay(config);
       process.stdout.write([...config.environmentFiles, overlay].join("\0") + "\0");
     } else if (command === "forget") {
       fs.rmSync(config.stateFile, { force: true });
@@ -453,9 +453,14 @@ try {
       fs.renameSync(temporary, config.stateFile);
     } else {
       const previous = applied(config);
-      if (previous && previous.fingerprint !== config.fingerprint) {
-        console.error(
-          "Pi kit or supplemental network settings changed; run sbx-pi --recreate to apply. Docker manages native environment changes.",
+      if (!previous || previous.baseKitFingerprint !== config.baseKitFingerprint) {
+        throw new Error(
+          "Existing sandbox authentication is old or unverified. Back up sandbox-local data and explicitly use --recreate with the deployed image; nothing was started or synchronized.",
+        );
+      }
+      if (previous.fingerprint !== config.fingerprint) {
+        throw new Error(
+          "Pi kit or supplemental network settings changed; back up sandbox-local data and use --recreate to apply.",
         );
       }
     }

@@ -5,13 +5,16 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { copyCodexKit } from "./helpers/codex-kit.mts";
 
 // Run the same tests against the image's installed packages without modifying them.
 const root = path.resolve(
   process.env.SBX_PI_CLI_TEST_RUNTIME ?? fileURLToPath(new URL("../", import.meta.url)),
 );
+const kit = path.resolve(
+  process.env.SBX_PI_CLI_TEST_KIT ?? fileURLToPath(new URL("../", import.meta.url)),
+);
 const modules = path.join(root, "node_modules");
-const cli = path.join(modules, "@earendil-works/pi-coding-agent/dist/cli.js");
 const { openaiCodexProvider } = await import(
   pathToFileURL(path.join(modules, "@earendil-works/pi-ai/dist/providers/openai-codex.js")).href
 );
@@ -40,7 +43,7 @@ function fixture(
     transport?: string;
     status?: string;
     classify?: boolean;
-    classifierFirst?: boolean;
+    guestCredential?: boolean;
   } = {},
 ) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sbx-pi-cli-proof-"));
@@ -49,26 +52,10 @@ function fixture(
   const home = path.join(directory, "home");
   const agentDir = path.join(home, ".pi", "agent");
   const cwd = path.join(directory, "workspace");
-  for (const dir of [code, agentDir, cwd]) {
+  for (const dir of [agentDir, cwd]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  fs.symlinkSync(modules, path.join(code, "node_modules"), "dir");
-  fs.writeFileSync(path.join(code, "package.json"), '{"type":"module"}\n');
-  for (const name of [
-    "codex-placeholder",
-    "codex-placeholder-provider",
-    "codex-placeholder-cli-preload",
-    "codex-placeholder-cli-extension",
-  ]) {
-    fs.copyFileSync(
-      new URL(`./helpers/${name}.mts`, import.meta.url),
-      path.join(code, `${name}${name.endsWith("extension") ? ".ts" : ".mts"}`),
-    );
-  }
-  fs.copyFileSync(
-    new URL("../extensions/agents-postprocessor.ts", import.meta.url),
-    path.join(code, "agents-postprocessor.ts"),
-  );
+  copyCodexKit(code, modules, kit);
   const settings = {
     lastChangelogVersion: JSON.parse(
       fs.readFileSync(path.join(modules, "@earendil-works/pi-coding-agent/package.json"), "utf8"),
@@ -80,7 +67,19 @@ function fixture(
   };
   fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify(settings));
   const auth =
-    '{"unrelated-provider":{"type":"api_key","key":"unrelated-nonsecret-test-marker"}}\n';
+    JSON.stringify({
+      "unrelated-provider": { type: "api_key", key: "unrelated-nonsecret-test-marker" },
+      ...(options.guestCredential
+        ? {
+            "openai-codex": {
+              type: "oauth",
+              access: "old-nonsecret-fixture",
+              refresh: "must-not-refresh",
+              expires: 1,
+            },
+          }
+        : {}),
+    }) + "\n";
   fs.writeFileSync(path.join(agentDir, "auth.json"), auth, { mode: 0o600 });
   if (options.classify) {
     fs.writeFileSync(path.join(cwd, "AGENTS.md"), source);
@@ -92,14 +91,19 @@ function fixture(
     PI_OFFLINE: "1",
     TERM: "xterm-256color",
     SBX_PI_PROOF_TRACE: trace,
-    SBX_PI_PROOF_METADATA: options.metadata ?? "valid",
+    NODE_OPTIONS: `--import=${path.join(code, "tests/helpers/codex-placeholder-cli-preload.mts")}`,
+    SBX_PI_CODEX_METADATA:
+      options.metadata === "missing"
+        ? ""
+        : JSON.stringify({
+            schemaVersion: 1,
+            accountId: "probe-account-one",
+            expiresAt: options.metadata === "expired" ? Date.now() - 1_000 : Date.now() + 60_000,
+          }),
     SBX_PI_PROOF_TRANSPORT: options.transport ?? "sse",
     SBX_PI_PROOF_STATUS: options.status ?? "200",
   };
   const args = [
-    "--import",
-    path.join(code, "codex-placeholder-cli-preload.mts"),
-    cli,
     "--agent-dir",
     agentDir,
     "--session-dir",
@@ -114,19 +118,10 @@ function fixture(
     "--no-context-files",
     "--no-tools",
   ];
-  const extensions = ["codex-placeholder-cli-extension.ts"];
-  if (options.classify) {
-    if (options.classifierFirst) {
-      extensions.unshift("agents-postprocessor.ts");
-    } else {
-      extensions.push("agents-postprocessor.ts");
-    }
-  }
-  for (const extension of extensions) {
-    args.push("-e", path.join(code, extension));
-  }
+  args.push("-e", path.join(code, "tests/helpers/codex-placeholder-cli-extension.ts"));
+  const command = path.join(code, "scripts/container-entrypoint");
   const run = (extra: string[]) =>
-    spawnSync(process.execPath, [...args, ...extra], {
+    spawnSync(command, [...args, ...extra], {
       cwd,
       env,
       input: "",
@@ -165,49 +160,34 @@ function fixture(
       "no real network attempted",
     );
   };
-  return { directory, cwd, env, args, trace, run, readTrace, assertIsolated };
+  return { directory, cwd, env, command, args, trace, run, readTrace, assertIsolated };
 }
 
 for (const mode of ["print", "json"] as const) {
-  for (const selection of ["explicit", "scope", "automatic"] as const) {
-    test(`actual ${mode} CLI selects ${selection} Codex model and is ready before classifier startup`, (t) => {
-      const transport = selection === "scope" ? "websocket" : "sse";
-      const f = fixture(t, {
-        transport,
-        classify: true,
-        classifierFirst: selection === "automatic",
-      });
-      const flags =
-        selection === "explicit"
-          ? ["--provider", "openai-codex", "--model", model]
-          : selection === "scope"
-            ? ["--models", `openai-codex/${model}`]
-            : [];
+  for (const transport of ["sse", "websocket"] as const) {
+    test(`production ${mode} entrypoint classifies and answers over ${transport}, preserving caller model`, (t) => {
+      const f = fixture(t, { transport, classify: true });
       const result = f.run([
         ...(mode === "print" ? ["--print"] : ["--mode", "json"]),
-        ...flags,
+        "--model",
+        model,
         "offline conversation marker",
       ]);
       assert.equal(result.error, undefined);
       assert.equal(result.status, 0, result.stderr + result.stdout);
       const trace = f.readTrace();
-      assert.equal(trace.filter((event) => event.type === "registered").length, 1);
       const startup = trace.find((event) => event.type === "startup")!;
       assert.equal(startup.mode, mode);
       assert.equal(startup.hasUI, false);
       assert.equal(startup.ready, true, "no test-driven refresh, delay or readiness retry");
       assert.equal(startup.provider, "openai-codex");
-      if (selection !== "automatic") {
-        assert.equal(startup.model, model);
-      }
+      assert.equal(startup.model, model);
       const requests = trace.filter((event) => event.type === "request");
       assert.deepEqual(
         requests.map((event) => event.kind),
         ["classifier", "conversation"],
       );
-      const registration = trace.find((event) => event.type === "registered")!;
       const beforeAgent = trace.find((event) => event.type === "before-agent")!;
-      assert.ok(trace.indexOf(registration) < trace.indexOf(requests[0]));
       assert.ok(trace.indexOf(requests[0]) < trace.indexOf(beforeAgent));
       for (const request of requests) {
         assert.equal(request.transport, transport);
@@ -253,25 +233,6 @@ for (const mode of ["print", "json"] as const) {
   }
 }
 
-for (const metadata of ["missing", "expired"]) {
-  test(`actual CLI has no automatically selectable model with ${metadata} metadata`, (t) => {
-    const f = fixture(t, { metadata, classify: true });
-    const result = f.run(["--print", "offline prompt"]);
-    assert.equal(result.status, 1, result.stderr + result.stdout);
-    assert.match(result.stderr, /No models available/);
-    assert.equal(f.readTrace().filter((event) => event.type === "registered").length, 1);
-    assert.equal(
-      f.readTrace().some((event) => ["startup", "request", "upgrade"].includes(event.type)),
-      false,
-    );
-    assert.equal(fs.readFileSync(path.join(f.cwd, "AGENTS.md"), "utf8"), source);
-    // No session started, so classification creates no skills either.
-    assert.equal(fs.existsSync(path.join(f.directory, "sessions")), false);
-    assert.equal(fs.existsSync(path.join(f.cwd, ".sbx-kit-pi")), false);
-    f.assertIsolated(false);
-  });
-}
-
 test("actual print CLI rejects an upstream 401 without falling back to guest credentials", (t) => {
   const f = fixture(t, { status: "401" });
   const result = f.run(["--print", "--model", `openai-codex/${model}`, "offline prompt"]);
@@ -280,6 +241,33 @@ test("actual print CLI rejects an upstream 401 without falling back to guest cre
   assert.equal(f.readTrace().filter((event) => event.type === "request").length, 1);
   f.assertIsolated();
 });
+
+for (const options of [
+  { metadata: "missing" },
+  { metadata: "expired" },
+  { guestCredential: true },
+]) {
+  test(`production entrypoint refuses unsafe auth before Pi starts: ${JSON.stringify(options)}`, (t) => {
+    const f = fixture(t, { classify: true, ...options });
+    const result = f.run(["--print", "offline prompt"]);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      options.guestCredential
+        ? /Existing guest Codex credential refused/
+        : /Missing or expired Codex metadata/,
+    );
+    assert.equal(
+      f
+        .readTrace()
+        .some((event) => ["startup", "request", "upgrade", "blocked-network"].includes(event.type)),
+      false,
+    );
+    assert.equal(fs.readFileSync(path.join(f.cwd, "AGENTS.md"), "utf8"), source);
+    assert.equal(fs.existsSync(path.join(f.cwd, ".sbx-kit-pi")), false);
+    f.assertIsolated(false);
+  });
+}
 
 const terminal = `
 import fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios, time
@@ -342,7 +330,7 @@ test("actual TUI CLI starts ready, classifies, answers, and runs typed /compact 
       "-c",
       terminal,
       f.trace,
-      process.execPath,
+      f.command,
       ...f.args,
       "--model",
       `openai-codex/${model}`,
@@ -365,7 +353,6 @@ test("actual TUI CLI starts ready, classifies, answers, and runs typed /compact 
   assert.equal(startup.hasUI, true);
   assert.equal(startup.ready, true);
   assert.equal(startup.model, model);
-  assert.equal(trace.filter((event) => event.type === "registered").length, 1);
   assert.ok(trace.find((event) => event.type === "before-compact")?.ready);
   assert.equal(trace.filter((event) => event.type === "compacted").length, 1);
   assert.equal(trace.at(-1)?.type, "shutdown");

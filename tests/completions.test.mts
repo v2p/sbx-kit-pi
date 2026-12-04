@@ -121,7 +121,6 @@ test("completion offers context-specific launcher commands and flags, not Pi arg
     "--env-args-file",
     "--allow-host",
     "--recreate",
-    "--import-codex-auth",
   ]);
   assert.deepEqual(f.complete("--", "--"), ["words"]);
   assert.deepEqual(f.complete("--model", "--"), ["words"]);

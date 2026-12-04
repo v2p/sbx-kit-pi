@@ -37,28 +37,20 @@ Without Zsh those tests are skipped; `SBX_PI_REQUIRE_ZSH=1 npm test` requires th
 GitHub Actions installs Zsh and sets this flag so autoload registration and
 completion dispatch are tested automatically, without editing shell startup files.
 
-## Host credential synchronization checks
+## Codex credential adapter development
 
-The host-only synchronization checkpoint has fixture-only tests:
+Follow the [integration plan](credential-proxy-plan.md). Docker is the proxy; the
+checkout now connects host synchronization to the production Pi adapter. Tests
+use synthetic host snapshots and mocked network boundaries, never real auth.
+The standalone probe is not part of startup. Focused checks:
 
 ```console
-node --test tests/codex-credential-sync.test.mts tests/credential-keyring-check.test.mts
+node --test tests/credential-check.test.mts tests/codex-credential-sync.test.mts tests/credential-keyring-check.test.mts
+node --test tests/launcher-config.test.mts tests/codex-placeholder-cli.test.mts
 ```
 
-They use generated synthetic tokens, temporary homes and fixture `sbx`/`busctl`
-executables, not actual credentials, keychain mutation or native resources. They
-cover stdin-only transfer, unchanged source, no refresh dependency, finite minimal
-metadata, account/ownership gates, serial read/update/publication, safe locks,
-redacted failures, command limits and interruption. The service metadata checker
-reads no secret values. Help/configuration/planning/completion remain non-mutating
-with respect to credentials.
-
-This does not validate production backend selection, names-only scope behavior,
-real secret enrollment, guest metadata handoff or the image. Ordinary launch
-still uses its current authentication path; do not enable a second guest path.
-Read the [host synchronization contract](credential-sync.md) and obtain explicit
-host approval before any real enrollment. No image build/recreation is needed to
-run these offline tests.
+These tests need no host keyring, real credential or sandbox recreation. See the
+[host sync contract](credential-sync.md) for what still blocks real enrollment.
 
 ## Host Git review checks
 
@@ -131,9 +123,9 @@ Generated network mixins use the same v3 naming convention in a separate
 
 Fresh creation must use the local workload reference, not a built-in v2 agent
 shortcut. In native environments, `agent` matches the checkout directory name.
-Review the host's approval plan for the runtime-only OAuth binding and minimal
-network grant, then test fresh login, existing-sandbox attachment, and explicit
-recreation with v3 mixins. Save sandbox-local work before recreation.
+Review the host's approval plan for the runtime-only bearer-injection binding and
+minimal network grant, then test approved host enrollment, existing-sandbox
+attachment/refusal, and explicit recreation with v3 mixins. Save sandbox-local work before recreation.
 
 Image tags follow this kit's semver, independently of Pi's version. To upgrade
 Pi, update the Dockerfile `PI_AGENT_VERSION` default and Pi dependencies in both

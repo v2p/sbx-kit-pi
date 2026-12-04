@@ -4,13 +4,20 @@ Run [Pi](https://github.com/earendil-works/pi) in a Docker Sandbox with Codex
 access from your ChatGPT subscription. Uses OpenAI OAuth—not an API key or API
 billing.
 
+**Development cutover:** this checkout uses Docker-managed bearer injection.
+The 0.10.0 image is not yet published or validated against real Codex. Real
+enrollment remains blocked by the [host store check](docs/credential-sync.md#read-only-review-and-current-blocker).
+Do not recreate an existing sandbox until the tested image is available and your
+sandbox-local data is backed up. See the [remaining plan](docs/credential-proxy-plan.md).
+
 ## Get started
 
 On your **Linux host**, you need:
 
 - Docker Sandboxes 0.50.0 or newer (including experimental `sbx env` commands)
 - An official Node.js 22.19+ build with native TypeScript support, and npm
-- A ChatGPT subscription with Codex access
+- A ChatGPT subscription with Codex access and Codex CLI signed in on the host
+- `busctl` and a verified Linux Secret Service backend for Docker's secret store
 
 From this checkout, install the launcher:
 
@@ -30,30 +37,17 @@ The launcher creates `sbxenv.yaml` if needed, then Docker Sandbox creates a sand
 using the public image in `sbx-kit-pi.yaml`. On later runs, the same command reuses
 the configuration and attaches to that project's sandbox automatically.
 
-For first-time authentication:
+After the development gates above are cleared, enroll once on the host with
+`sbx-pi credential-sync --enroll`, then approve Docker's `openai-codex` service
+binding when launching. Existing unowned secrets and account changes are refused.
+Each launch synchronizes Codex's current access-token snapshot; Codex alone owns
+login and refresh. Only nonsecret account/expiry metadata enters Pi. There is no
+guest `/login openai-codex` or auth-file import path.
 
-1. Approve the `openai-codex` credential binding when prompted.
-2. Run `/login openai-codex` in Pi.
-3. Select **Device code login (headless)** and sign in.
-
-The default model is `gpt-6.1-sol`; use `/model` to change it.
-
-Already signed in with Codex CLI? You can instead seed a **new** sandbox with
-that login:
-
-```console
-sbx-pi --import-codex-auth
-```
-
-This copies `${CODEX_HOME:-$HOME/.codex}/auth.json` through a private temporary
-file; it does not mount or update the original. Do not use Codex CLI and Pi
-concurrently with the imported credential: refresh-token rotation can invalidate
-one client's login. Independent Pi login is safer for concurrent use.
-
-A host-only [`credential-sync` development checkpoint](docs/credential-sync.md)
-is available for the planned Docker-managed credential cutover. It is not connected
-to launch yet and does not change the guest authentication workflow above. Real
-host enrollment and combined Pi/Docker validation remain separate approval gates.
+The default model is `gpt-6.1-sol`; use `/model` to change it. If the snapshot
+expires during a session, use Codex on the host to refresh, then relaunch Pi.
+Keep Codex home and synchronization state outside every guest-writable mount;
+see the [host sync contract](docs/credential-sync.md).
 
 Installation is per-user and checkout-backed: keep this checkout, Node.js, and
 its dependencies available. No sudo is needed. To try without installing, run
@@ -77,7 +71,9 @@ Pi passthrough; `--` makes that boundary explicit.
 Sessions live on the host in
 `~/pi-sessions-backup/<project-name>-<project-path-hash>/`. Each absolute
 project configuration directory gets its own default sandbox and session directory.
-A native YAML `name` overrides the sandbox name; its `workspace` may point elsewhere
+A literal native YAML `name` overrides the sandbox name; parameterized names
+are supported for planning but refused on launch until their existing auth setup
+can be checked safely. Its `workspace` may point elsewhere
 or use clone mode. Session files may contain source code and secrets; keep them private.
 
 ### Recreate or upgrade a sandbox
@@ -90,12 +86,15 @@ sbx-pi --recreate
 ```
 
 **This deletes sandbox-local changes**, including installed tools and local Pi
-state. Your mounted project files and saved sessions survive. Docker Sandbox's
-OAuth binding can restore its stored credential; a Codex-imported login must be
-seeded again with `--recreate --import-codex-auth`.
+state. Your mounted project files and saved sessions survive. The host service
+snapshot remains shared; a launch sends fresh account/expiry metadata. The
+launcher refuses old or unrecorded authentication configurations rather than
+attaching to a passthrough image. Existing guest Codex records are refused and
+never deleted automatically; preserve unrelated credentials and user data before
+explicitly removing only that record or approving recreation.
 
 For native environments, Docker owns planning, approval, and reconciliation.
-Workspace, kit, port, credential, and resource changes require recreation;
+Workspace, kit, port, credential-routing, and resource changes require recreation;
 environment/session changes follow `sbx env` behavior. Changes to the Pi kit or
 supplemental allowed hosts also require recreation. Run `sbx-pi plan-show` to inspect
 the native plan. The launcher does not check for new kit releases.
@@ -430,17 +429,22 @@ restarting.
 
 ## Security and sign out
 
-OpenAI OAuth access and refresh tokens are available inside the sandbox at
-`~/.pi/agent/auth.json` with mode `0600`: Pi needs the real access-token JWT to
-identify your ChatGPT account. Keep the sandbox private and never share that
-file. Prefer proxy-managed credentials for other services.
+The kit sends the real access token only to Docker's host secret store; it never
+mounts Codex's auth file or passes access/refresh tokens to the guest. Pi builds
+a nonsecret JWT-shaped placeholder carrying account ID and finite expiry, and
+Docker substitutes the bearer on approved outbound requests. Pi may label this
+adapter `api_key` locally; the provider and ChatGPT subscription endpoint are
+unchanged. An authorized or compromised sandbox can still make API requests.
 
 Network access is restricted by `sbx-kit-pi.yaml`. Pi's update check is disabled,
 and Pi does not report install telemetry. The kit does not write Pi user settings.
 
-Run `/logout` in Pi to remove its local credential. To also remove a host-stored
-credential, remove the `openai-codex` binding using the `sbx` commands supported
-by your Docker Sandboxes version.
+Guest `/logout` is not revocation. After stopping affected consumers, explicitly
+remove the shared global secret with host `sbx secret rm openai-codex` if intended;
+this affects every consumer. A binding approval is separate from the stored
+secret. Rotation/removal on established WebSockets is not yet verified. Retire
+this service's host bookkeeping deliberately before re-enrollment; see the
+[uncertain-write rules](docs/credential-sync.md#state-and-uncertain-writes).
 
 ## More details
 

@@ -74,7 +74,7 @@ function complete(args: string[]): Completion {
   const options = ["--help", "--config", "--env", "--env-arg", "--env-args-file", "--allow-host"];
   if (mode === "run") {
     options.unshift("--kit", "--no-kits");
-    options.push("--recreate", "--import-codex-auth");
+    options.push("--recreate");
   }
   for (let i = 0; i < previous.length; i++) {
     const option = previous[i];

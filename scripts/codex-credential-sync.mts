@@ -4,12 +4,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { checkHostServiceKeyring } from "./credential-keyring-check.mts";
-import { codexCredentialMetadata, codexService } from "./codex-credential-metadata.mts";
+import {
+  codexCredentialMetadata,
+  codexService,
+  type CodexCredentialMetadata,
+} from "./codex-credential-metadata.mts";
 import { hasErrorCode, isObject } from "./runtime-validation.mts";
+import {
+  CredentialCommandError,
+  credentialCommand,
+  credentialCommandEnvironment,
+  credentialDiskFallbackReported,
+  credentialListing,
+} from "./host-credential-command.mts";
 
 class CredentialSyncError extends Error {}
 
@@ -18,6 +28,7 @@ const usage = `Usage: sbx-pi credential-sync [--enroll]
 
 Host-only, Linux Secret Service required. Reads Codex's current access token;
 never logs in, refreshes, copies the auth file, or starts a sandbox.
+On success stdout is nonsecret account/expiry JSON for the launcher.
 --enroll explicitly authorizes initial storage in the global openai-codex service.
 Existing unowned secrets and account changes are refused, not adopted/overwritten.
 Subsequent calls update only this command's enrolled account using stdin.
@@ -25,7 +36,7 @@ Subsequent calls update only this command's enrolled account using stdin.
 Keep Codex's auth directory and XDG_STATE_HOME outside ALL sandbox-writable mounts.
 Host-only state: $XDG_STATE_HOME/sbx-pi/credentials/openai-codex (default ~/.local/state).
 metadata.json contains only schema version, account ID and finite expiration.
-This checkpoint is not yet connected to Pi launch; the old import is unchanged.
+Ordinary Pi launches synchronize after explicit enrollment; no guest import exists.
 Inspect uncertain outcomes manually; never automatically remove locks or retry.
 `;
 
@@ -34,114 +45,9 @@ function fail(message: string): never {
 }
 
 function safeMessage(error: unknown): string {
-  return error instanceof CredentialSyncError
+  return error instanceof CredentialSyncError || error instanceof CredentialCommandError
     ? error.message
     : "Host credential synchronization failed; private error details withheld";
-}
-
-// Deliberately exclude ambient provider credentials, Node preloads and debugging.
-// Local sbx/busctl need the user's home, configuration and desktop D-Bus session.
-function commandEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const name of [
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "LANG",
-    "LC_ALL",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-  ]) {
-    if (process.env[name] !== undefined) {
-      env[name] = process.env[name];
-    }
-  }
-  return env;
-}
-
-export async function credentialCommand(
-  executable: string,
-  args: string[],
-  options: { input?: string; signal?: AbortSignal; timeoutMs?: number } = {},
-): Promise<{ stdout: string; stderr: string }> {
-  if (options.signal?.aborted) {
-    fail("Credential synchronization interrupted");
-  }
-  return await new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
-      env: commandEnvironment(),
-      detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let size = 0;
-    let failure: CredentialSyncError | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
-    const kill = (signal: NodeJS.Signals) => {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, signal);
-        } catch {
-          /* Already exited. */
-        }
-      }
-    };
-    const stop = (message: string) => {
-      failure ??= new CredentialSyncError(message);
-      kill("SIGTERM");
-      killTimer ??= setTimeout(() => kill("SIGKILL"), 1_000);
-    };
-    const abort = () => stop("Credential synchronization interrupted");
-    const timer = setTimeout(
-      () => stop("Host credential command timed out"),
-      options.timeoutMs ?? 30_000,
-    );
-    options.signal?.addEventListener("abort", abort, { once: true });
-    if (options.signal?.aborted) {
-      abort();
-    }
-    for (const [stream, output] of [
-      [child.stdout, "stdout"],
-      [child.stderr, "stderr"],
-    ] as const) {
-      stream.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > 131_072) {
-          stop("Host credential command exceeded its output limit");
-        } else if (output === "stdout") {
-          stdout += chunk.toString("utf8");
-        } else {
-          stderr += chunk.toString("utf8");
-        }
-      });
-    }
-    child.stdin.on("error", () => {
-      /* An early exit may close stdin. Never print EPIPE. */
-    });
-    child.once("error", () => {
-      failure ??= new CredentialSyncError("Could not execute a required host credential command");
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      options.signal?.removeEventListener("abort", abort);
-      if (failure) {
-        reject(failure);
-      } else if (code !== 0) {
-        reject(new CredentialSyncError("Host credential command failed; output withheld"));
-      } else {
-        resolve({ stdout, stderr });
-      }
-    });
-    child.stdin.end(options.input ?? "");
-  });
 }
 
 function readJson(file: string, privateState = false): unknown {
@@ -273,7 +179,7 @@ export async function syncCodexCredential(options: {
   enroll?: boolean;
   signal?: AbortSignal;
   lockTimeoutMs?: number;
-}): Promise<void> {
+}): Promise<CodexCredentialMetadata> {
   if (process.platform !== "linux") {
     fail("This synchronization command requires Linux Secret Service");
   }
@@ -365,11 +271,16 @@ export async function syncCodexCredential(options: {
         fail("Host metadata is orphaned or inconsistent; inspect it manually");
       }
     }
-    const command = (executable: string, args: string[], input?: string) =>
-      credentialCommand(executable, args, {
+    const command = async (executable: string, args: string[], input?: string) => {
+      const result = await credentialCommand(executable, args, {
         ...(options.signal ? { signal: options.signal } : {}),
         ...(input !== undefined ? { input } : {}),
       });
+      if (credentialDiskFallbackReported(result)) {
+        fail("Docker reported disk fallback; metadata was not published");
+      }
+      return result;
+    };
     const bus = await command("busctl", [
       "--user",
       "call",
@@ -400,21 +311,25 @@ export async function syncCodexCredential(options: {
       codexService,
       "--quiet",
     ]);
-    const names = (output: string) => output.trim().split(/\r?\n/).filter(Boolean).sort();
-    const globalNames = names(global.stdout);
-    if (JSON.stringify(globalNames) !== JSON.stringify(names(all.stdout))) {
+    const globalNames = credentialListing(global.stdout);
+    const allNames = credentialListing(all.stdout);
+    if (
+      globalNames.status !== "ok" ||
+      allNames.status !== "ok" ||
+      globalNames.count !== allNames.count
+    ) {
       fail(
         "Scoped service overrides or ambiguous secret listings exist; inspect names only, no overrides were changed",
       );
     }
-    if ((!owner && globalNames.length) || (owner && globalNames.length !== 1)) {
+    if ((!owner && globalNames.count) || (owner && globalNames.count !== 1)) {
       fail(
         "Global secret ownership/existence does not match enrollment; refusing to overwrite or adopt it",
       );
     }
     let before: boolean;
     try {
-      before = checkHostServiceKeyring(codexService, undefined, commandEnvironment());
+      before = checkHostServiceKeyring(codexService, undefined, credentialCommandEnvironment());
     } catch {
       fail("Secret Service metadata is inconclusive; no update attempted");
     }
@@ -431,19 +346,14 @@ export async function syncCodexCredential(options: {
     fs.rmSync(metadataFile, { force: true });
     syncDirectory(options.stateDirectory);
     mutationStarted = true;
-    const stored = await command(
+    await command(
       "sbx",
       ["--no-input", "secret", "set", codexService, ...(owner ? ["--force"] : [])],
       access + "\n",
     );
-    if (
-      /no keychain|stored on disk|file permissions rather than/i.test(stored.stdout + stored.stderr)
-    ) {
-      fail("Docker reported disk fallback; metadata was not published");
-    }
     let confirmed: boolean;
     try {
-      confirmed = checkHostServiceKeyring(codexService, undefined, commandEnvironment());
+      confirmed = checkHostServiceKeyring(codexService, undefined, credentialCommandEnvironment());
     } catch {
       fail("Post-update Secret Service metadata is inconclusive");
     }
@@ -458,6 +368,7 @@ export async function syncCodexCredential(options: {
     }
     writeJson(metadataFile, metadata);
     writeJson(ownerFile, { ...pending, status: "ready" });
+    return metadata;
   } catch (error) {
     // Publication can fail after a confirmed native write too. Invalidate our
     // handoff and restore pending review; this never retries a native mutation.
@@ -475,7 +386,7 @@ export async function syncCodexCredential(options: {
       }
     }
     const message = safeMessage(error);
-    fail(
+    return fail(
       mutationStarted
         ? `${message}. The global secret may have changed; handoff metadata must not be used. Inspect manually, never retry automatically.`
         : message,
@@ -502,7 +413,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     try {
-      await syncCodexCredential({
+      const metadata = await syncCodexCredential({
         sourceFile: path.join(
           process.env.CODEX_HOME || path.join(os.homedir(), ".codex"),
           "auth.json",
@@ -515,9 +426,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         enroll: args[0] === "--enroll",
         signal: abort.signal,
       });
-      console.log(
-        "Codex access-token snapshot synchronized; host-only metadata published. No sandbox was started.",
-      );
+      console.log(JSON.stringify(metadata));
     } catch (error) {
       console.error(safeMessage(error));
       process.exitCode = 1;

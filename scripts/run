@@ -17,7 +17,6 @@ usage() {
     'Options:' \
     '  --recreate           Replace the sandbox; discard sandbox-local changes.' \
     '                       Host-mounted sessions and workspace files survive.' \
-    '  --import-codex-auth  Copy the host Codex login when creating a sandbox.' \
     '  --env PATH           Load native environment YAML (repeatable, in order).' \
     '  --env-arg NAME=VALUE  Pass a declared argument to Docker (repeatable).' \
     '  --env-args-file PATH Load declared arguments from a file (repeatable).' \
@@ -29,9 +28,9 @@ usage() {
     '' \
     'sbxenv-create writes a minimal sbxenv.yaml in the current directory without launching.' \
     'It defaults to 2g memory and refuses to overwrite an existing file.' \
-    'credential-sync updates the host-only global Codex access-token snapshot; it never starts Pi.' \
-    '--enroll explicitly approves first storage; existing unowned secrets/account switches are refused.' \
-    'This host-side checkpoint is not yet connected to launch; the guest import is unchanged.' \
+    'Codex owns login/refresh on the host. Launch synchronizes its access-token snapshot to Docker.' \
+    'credential-sync --enroll explicitly approves first storage; unowned secrets/account switches are refused.' \
+    'No real token or auth file enters Pi. Launch requires a literal native sandbox name.' \
     'test-rpc git-commit tests host approval/signing without creating a repository commit.' \
     'config-show prints launcher paths, sandbox identity, session storage and host RPC policy as JSON.' \
     'It does not call Docker or show merged resource limits, runtime status, or Pi settings.' \
@@ -67,8 +66,7 @@ if [[ ${1:-} == completion || ${1:-} == _complete ]]; then
   exec node "$kit_dir/scripts/launcher-completion.mts" "$@"
 fi
 
-# Synchronization is explicit until the single production-auth cutover is ready.
-# It must not discover projects, load their configuration, or launch host RPC.
+# Explicit enrollment/synchronization bypasses project configuration and host RPC.
 if [[ ${1:-} == credential-sync ]]; then
   shift
   exec node "$kit_dir/scripts/codex-credential-sync.mts" "$@"
@@ -82,14 +80,12 @@ if [[ ${1:-} == test-rpc || ${1:-} == sbxenv-create ]]; then
 fi
 
 recreate_existing=0
-import_codex_auth=0
 config_args=()
 native_args=()
 explicit_hosts=0
 config_file=
 protocol_file=
 config_command=resolve
-import_file=
 rpc_listener_pid=
 rpc_ready_dir=
 
@@ -99,9 +95,6 @@ cleanup_host_state() {
   fi
   if [[ -n $protocol_file ]]; then
     rm -f -- "$protocol_file"
-  fi
-  if [[ -n $import_file ]]; then
-    rm -f -- "$import_file"
   fi
   if [[ -n $rpc_listener_pid ]]; then
     kill "$rpc_listener_pid" 2>/dev/null || true
@@ -131,10 +124,6 @@ while [[ $config_command != alias-set ]] && (( $# )); do
       ;;
     --recreate)
       recreate_existing=1
-      shift
-      ;;
-    --import-codex-auth)
-      import_codex_auth=1
       shift
       ;;
     --kit)
@@ -195,7 +184,7 @@ if [[ $config_command == alias-set ]]; then
   exec node "$kit_dir/scripts/launcher-config.mts" alias-set "$@"
 fi
 if [[ $config_command != resolve && $config_command != plan-show ]]; then
-  if (( $# || recreate_existing || import_codex_auth )); then
+  if (( $# || recreate_existing )); then
     printf 'Unexpected arguments for %s\n' "$config_command" >&2
     exit 2
   fi
@@ -221,7 +210,7 @@ cd "$workspace"
 skills_dir="$session_dir/skills"
 
 if [[ $config_command == plan-show ]]; then
-  if (( $# || recreate_existing || import_codex_auth )); then
+  if (( $# || recreate_existing )); then
     printf '%s\n' 'plan-show requires sbxenv.yaml and accepts only configuration options' >&2
     exit 2
   fi
@@ -290,47 +279,28 @@ if (( sandbox_exists && explicit_hosts && ! recreate_existing )); then
   exit 2
 fi
 
-if (( sandbox_exists && import_codex_auth && ! recreate_existing )); then
-  printf 'Sandbox %s already exists; use --recreate to import Codex credentials into a recreated sandbox\n' "$sandbox_name" >&2
+if [[ -z $sandbox_name ]]; then
+  printf '%s\n' 'Codex launch requires a literal environment name to verify existing authentication safely; plan-show still supports parameterized names.' >&2
   exit 2
-fi
-
-import_dir=
-if (( import_codex_auth )) && [[ -z $sandbox_name ]]; then
-  printf '%s\n' 'Codex import requires a literal environment name so existing-sandbox checks are safe' >&2
-  exit 2
-fi
-if (( import_codex_auth )); then
-  codex_auth_file="${CODEX_HOME:-$HOME/.codex}/auth.json"
-  if [[ ! -f $codex_auth_file || ! -r $codex_auth_file ]]; then
-    printf 'Codex authentication file is not readable: %s\n' "$codex_auth_file" >&2
-    exit 2
-  fi
-
-  state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
-  # Native names are validated by Docker, so never use them as host paths.
-  import_name="native-$(printf '%s' "$sandbox_name" | git hash-object --stdin)"
-  import_dir="$state_home/sbx-kit-pi/import/$import_name"
-  import_file="$import_dir/codex-auth.json"
-  install -d -m 0700 "$import_dir"
-  install -m 0600 "$codex_auth_file" "$import_file"
-
-  pi_args+=(--sbx-pi-import-codex-auth "$import_file")
-fi
-
-# Native YAML owns sandbox resources and approvals. This adapter only adds
-# the Pi kit and its host persistence; do not translate YAML into sbx flags.
-node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" "$import_dir" > "$protocol_file"
-mapfile -d '' -t environment_paths < "$protocol_file"
-if (( recreate_existing )) && { (( sandbox_exists )) || [[ -z $sandbox_name ]]; }; then
-  sbx env rm "${environment_paths[@]}" "${native_args[@]}" --force
-  node "$kit_dir/scripts/launcher-config.mts" forget "$config_file"
 fi
 if (( sandbox_exists && ! recreate_existing )); then
   node "$kit_dir/scripts/launcher-config.mts" compare "$config_file"
 fi
+
+# stdout is only the validated nonsecret snapshot returned while holding the sync lock.
+# No Codex home, credential file or synchronization control directory is mounted.
+codex_metadata=$(node "$kit_dir/scripts/codex-credential-sync.mts")
+
+# Native YAML owns sandbox resources and approvals. This adapter only adds
+# the Pi kit and its host persistence; do not translate YAML into sbx flags.
+node "$kit_dir/scripts/launcher-config.mts" environment "$config_file" > "$protocol_file"
+mapfile -d '' -t environment_paths < "$protocol_file"
+if (( recreate_existing && sandbox_exists )); then
+  sbx env rm "${environment_paths[@]}" "${native_args[@]}" --force
+  node "$kit_dir/scripts/launcher-config.mts" forget "$config_file"
+fi
 sbx env run "${environment_paths[@]}" "${native_args[@]}" --detach
-if [[ -n $sandbox_name ]] && (( ! sandbox_exists || recreate_existing )); then
+if (( ! sandbox_exists || recreate_existing )); then
   node "$kit_dir/scripts/launcher-config.mts" record "$config_file"
 fi
 # env run has no agent-argument passthrough. env exec keeps Docker's environment
@@ -338,4 +308,4 @@ fi
 # this wrapper, which owns the provider, model, and bundled extension defaults.
 terminal_args=(-i)
 if [[ -t 0 && -t 1 ]]; then terminal_args+=(-t); fi
-sbx env exec "${terminal_args[@]}" "${environment_paths[@]}" "${native_args[@]}" -- /opt/sbx-kit-pi/scripts/container-entrypoint "${pi_args[@]}"
+sbx env exec "${terminal_args[@]}" "${environment_paths[@]}" "${native_args[@]}" -- /usr/bin/env "SBX_PI_CODEX_METADATA=$codex_metadata" /opt/sbx-kit-pi/scripts/container-entrypoint "${pi_args[@]}"

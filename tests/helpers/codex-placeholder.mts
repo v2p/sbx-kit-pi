@@ -12,7 +12,10 @@ import {
 } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-import { placeholderProvider, type PlaceholderMetadata } from "./codex-placeholder-provider.mts";
+import {
+  placeholderProvider,
+  type PlaceholderMetadata,
+} from "../../scripts/codex-placeholder-provider.mts";
 
 // Feed actual built-in parsers, rather than replacing provider streaming.
 export function responseEvents(tool?: { name: string; arguments: unknown }): object[] {

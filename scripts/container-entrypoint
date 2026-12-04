@@ -1,54 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-import_path=
-pi_args=()
-
-while (( $# )); do
-  case $1 in
-    --sbx-pi-import-codex-auth)
-      if (( $# < 2 )); then
-        printf 'Missing path after --sbx-pi-import-codex-auth\n' >&2
-        exit 2
-      fi
-      if [[ -n $import_path ]]; then
-        printf '%s\n' '--sbx-pi-import-codex-auth may only be specified once' >&2
-        exit 2
-      fi
-      import_path=$2
-      shift 2
-      ;;
-    *)
-      pi_args+=("$1")
-      shift
-      ;;
-  esac
-done
-
-if [[ -n $import_path ]]; then
-  cleanup_import() {
-    rm -f -- "$import_path"
-  }
-  trap cleanup_import EXIT
-
-  if [[ ! -f $import_path ]]; then
-    printf 'Codex credential import file is unavailable: %s\n' "$import_path" >&2
-    exit 1
-  fi
-
-  node /opt/sbx-kit-pi/scripts/import-codex-auth.mts \
-    "$import_path" \
-    "$HOME/.pi/agent/auth.json"
-
-  cleanup_import
-  trap - EXIT
-fi
-
-exec pi \
+kit_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)
+exec node "$kit_dir/scripts/codex-guest-start.mts" \
   --provider openai-codex \
   --model gpt-6.1-sol \
-  --extension /opt/sbx-kit-pi/extensions/agents-postprocessor.ts \
-  --extension /opt/sbx-kit-pi/extensions/host-rpc.ts \
-  --extension /opt/sbx-kit-pi/extensions/token-usage.ts \
-  --skill /opt/sbx-kit-pi/skills/host-git-commit \
-  "${pi_args[@]}"
+  --extension "$kit_dir/extensions/codex-auth.ts" \
+  --extension "$kit_dir/extensions/agents-postprocessor.ts" \
+  --extension "$kit_dir/extensions/host-rpc.ts" \
+  --extension "$kit_dir/extensions/token-usage.ts" \
+  --skill "$kit_dir/skills/host-git-commit" \
+  "$@"
