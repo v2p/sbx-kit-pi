@@ -6,7 +6,8 @@ billing.
 
 **Development cutover:** this checkout uses Docker-managed bearer injection.
 The 0.10.0 image is not yet published or validated against real Codex. Real
-enrollment remains blocked by the [host store check](docs/credential-sync.md#read-only-review-and-current-blocker).
+enrollment and deployment require separate approval and the
+[host safety checks](docs/credential-sync.md).
 Do not recreate an existing sandbox until the tested image is available and your
 sandbox-local data is backed up. See the [remaining plan](docs/credential-proxy-plan.md).
 
@@ -17,7 +18,7 @@ On your **Linux host**, you need:
 - Docker Sandboxes 0.50.0 or newer (including experimental `sbx env` commands)
 - An official Node.js 22.19+ build with native TypeScript support, and npm
 - A ChatGPT subscription with Codex access and Codex CLI signed in on the host
-- `busctl` and a verified Linux Secret Service backend for Docker's secret store
+- `busctl` and a running Linux Secret Service for Docker's secret store
 
 From this checkout, install the launcher:
 

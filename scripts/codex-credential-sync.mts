@@ -6,7 +6,6 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { checkHostServiceKeyring } from "./credential-keyring-check.mts";
 import {
   codexCredentialMetadata,
   codexService,
@@ -16,7 +15,6 @@ import { hasErrorCode, isObject } from "./runtime-validation.mts";
 import {
   CredentialCommandError,
   credentialCommand,
-  credentialCommandEnvironment,
   credentialDiskFallbackReported,
   credentialListing,
 } from "./host-credential-command.mts";
@@ -294,47 +292,43 @@ export async function syncCodexCredential(options: {
     if (bus.stdout.trim() !== "b true") {
       fail("A running host Secret Service is required; disk fallback is not approved");
     }
-    const global = await command("sbx", [
-      "--no-input",
-      "secret",
-      "ls",
-      "--global",
-      "--service",
-      codexService,
-      "--quiet",
-    ]);
-    const all = await command("sbx", [
-      "--no-input",
-      "secret",
-      "ls",
-      "--service",
-      codexService,
-      "--quiet",
-    ]);
-    const globalNames = credentialListing(global.stdout);
-    const allNames = credentialListing(all.stdout);
-    if (
-      globalNames.status !== "ok" ||
-      allNames.status !== "ok" ||
-      globalNames.count !== allNames.count
-    ) {
-      fail(
-        "Scoped service overrides or ambiguous secret listings exist; inspect names only, no overrides were changed",
-      );
-    }
-    if ((!owner && globalNames.count) || (owner && globalNames.count !== 1)) {
+    // Docker owns the store. Inspect only its names-only API, never unrelated
+    // keyring labels/attributes, which cannot establish service ownership.
+    const serviceCount = async () => {
+      const global = await command("sbx", [
+        "--no-input",
+        "secret",
+        "ls",
+        "--global",
+        "--service",
+        codexService,
+        "--quiet",
+      ]);
+      const all = await command("sbx", [
+        "--no-input",
+        "secret",
+        "ls",
+        "--service",
+        codexService,
+        "--quiet",
+      ]);
+      const globalNames = credentialListing(global.stdout);
+      const allNames = credentialListing(all.stdout);
+      if (
+        globalNames.status !== "ok" ||
+        allNames.status !== "ok" ||
+        globalNames.count !== allNames.count ||
+        globalNames.count > 1
+      ) {
+        fail("Scoped service overrides or ambiguous secret listings exist; handoff refused");
+      }
+      return globalNames.count;
+    };
+    const before = await serviceCount();
+    if (before !== (owner ? 1 : 0)) {
       fail(
         "Global secret ownership/existence does not match enrollment; refusing to overwrite or adopt it",
       );
-    }
-    let before: boolean;
-    try {
-      before = checkHostServiceKeyring(codexService, undefined, credentialCommandEnvironment());
-    } catch {
-      fail("Secret Service metadata is inconclusive; no update attempted");
-    }
-    if (before !== Boolean(owner)) {
-      fail("Secret Service record does not match enrollment; storage backend is unconfirmed");
     }
     if (!ownsLock()) {
       fail("Host synchronization lock ownership was lost; inspect it manually");
@@ -351,14 +345,8 @@ export async function syncCodexCredential(options: {
       ["--no-input", "secret", "set", codexService, ...(owner ? ["--force"] : [])],
       access + "\n",
     );
-    let confirmed: boolean;
-    try {
-      confirmed = checkHostServiceKeyring(codexService, undefined, credentialCommandEnvironment());
-    } catch {
-      fail("Post-update Secret Service metadata is inconclusive");
-    }
-    if (!confirmed) {
-      fail("Updated service record was not identified in Secret Service metadata");
+    if ((await serviceCount()) !== 1) {
+      fail("Updated global service was not identified in Docker's secret listing");
     }
     if (!codexCredentialMetadata(metadata)) {
       fail("Access-token snapshot expired during synchronization");

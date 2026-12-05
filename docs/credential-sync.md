@@ -4,16 +4,22 @@
 
 ## Host contract
 
-- Use a trusted launcher checkout and executable path, Linux Secret Service, `sbx`, `busctl` and official Node.js 22.19+. Keep `${CODEX_HOME:-$HOME/.codex}` and `${XDG_STATE_HOME:-$HOME/.local/state}/sbx-pi/credentials/` outside **every** guest-writable mount. The synchronizer cannot attest all mounts.
+- Use a trusted launcher checkout and executable path, a running Linux Secret Service, `sbx`, `busctl` and official Node.js 22.19+. Keep `${CODEX_HOME:-$HOME/.codex}` and `${XDG_STATE_HOME:-$HOME/.local/state}/sbx-pi/credentials/` outside **every** guest-writable mount. The synchronizer cannot attest all mounts.
 - Under a host-private lock, read Codex’s `auth.json` without changing it. Require a consistent account and a JWT expiry more than two minutes away. Decoding the claims is not signature verification. Codex alone logs in and refreshes.
 - `credential-sync --enroll` is for separately approved first storage of the global `openai-codex` service. It refuses to adopt an existing entry. Later `credential-sync` calls update only the enrolled account. Only the access token goes to `sbx secret set` on stdin; no token in argv, environment, temporary files or diagnostics. No refresh token is needed. Successful stdout is exactly the nonsecret metadata JSON; errors publish no handoff.
 - A global secret is a **snapshot**. A Codex refresh does not update it until the next sync. Do not edit the native entry concurrently or add scoped overrides. To change accounts, retire all consumers and their old metadata before separately approved removal and re-enrollment. Guest logout is not global revocation.
 
-## Read-only review and current blocker
+## Native storage and verification
 
-`./scripts/credential-check` reports native version, Secret Service availability, global/all-scopes names-only counts, matching keyring metadata and reported disk fallback. It does not open auth files, retrieve secret values, enroll, or start a sandbox. Its JSON is suitable for review; do not share raw listings or credential files. Exit 0 means the observations agree, **not** that enrollment is approved or the backend has been verified.
+[Docker documents](https://docs.docker.com/ai/sandboxes/configuration/credentials/#where-secrets-are-stored) Linux Secret Service as its credential store, with automatic disk fallback when the service is unavailable. The synchronizer checks Secret Service availability once and refuses reported fallback on any native command. Docker owns storage and retrieval; the synchronizer and read-only checker never enumerate keyring items or treat matching labels/attributes as ownership evidence.
 
-On the owner’s `sbx 0.55.0` host the counts were 0/0, yet keyring metadata matched `openai-codex`. Its relationship to the native service is unknown. **Do not enroll, adopt or delete it on that evidence.** The separate [synthetic scope experiment](credential-probe.md#native-scope-listing-experiment) also showed that an all-scopes read can *fail* when a scoped override exists; failure must never mean “empty.” The checker is an investigation tool, not another step for every launch. The synchronizer shares its names-only parser and checks reported fallback before writing.
+Before writing, successful names-only `sbx secret ls` calls for the global and all-scopes service must agree: zero entries for first enrollment, exactly one for an owned update. After writing, both listings must identify exactly one entry before metadata is published. Failed reads, unexpected names, duplicate entries and scope differences are refused. These checks confirm native listing state, not the stored token's value or a live authenticated request. Availability and absence of a fallback warning are not an independent backend attestation. Do not edit the native entry or scopes concurrently.
+
+The [synthetic scope experiment](credential-probe.md#native-scope-listing-experiment) showed that an all-scopes read can *fail* when a scoped override exists; failure must never mean “empty.” No existing native secret is automatically adopted or deleted. Unrelated keyring items are left untouched.
+
+## Read-only review
+
+`./scripts/credential-check` reports native version, Secret Service availability, global/all-scopes names-only counts and reported disk fallback. It does not open auth files or enrollment state, inspect keyring items, retrieve secret values, enroll, or start a sandbox. Its JSON is suitable for review; do not share raw listings or credential files. Exit 0 means the observations agree, **not** that enrollment is approved or that the backend, private paths or source account have been independently verified. This optional checker is not another step for every launch.
 
 ## State and uncertain writes
 

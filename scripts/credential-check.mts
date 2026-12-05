@@ -3,12 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexService } from "./codex-credential-metadata.mts";
 import {
-  checkHostServiceKeyring,
-  serviceKeyringFailureSummary,
-} from "./credential-keyring-check.mts";
-import {
   credentialCommand,
-  credentialCommandEnvironment,
   credentialDiskFallbackReported,
   credentialListing,
 } from "./host-credential-command.mts";
@@ -17,15 +12,15 @@ const usage = `Usage: ./scripts/credential-check
        ./scripts/credential-check --help
 
 Linux host only. Read-only snapshot for the global openai-codex service.
-Checks sbx version, Secret Service ownership, names-only global/all-scopes
-listings, and service-identifying keyring metadata. No secret values requested.
+Checks sbx version, Secret Service availability, names-only global/all-scopes
+listings, and reported disk fallback. No keyring items or secret values requested.
 Never reads Codex/Pi auth files or enrollment state, writes secrets, cleans up,
 refreshes credentials, starts a sandbox, or changes approvals/trust.
 Native commands are bounded and their raw output is withheld.
 
 Exit 0 means these observations are consistent, NOT approval/readiness to enroll.
-Source/account/ownership, private path placement and Docker backend selection
-still require separate review. No automatic enrollment or recovery follows.
+Source/account/ownership and private path placement still require separate
+review. This does not attest Docker's backend. No automatic recovery follows.
 `;
 
 export async function checkCodexCredentialHost(options: { signal?: AbortSignal } = {}) {
@@ -88,31 +83,12 @@ export async function checkCodexCredentialHost(options: { signal?: AbortSignal }
       : global.count !== all.count || global.count > 1
         ? "refused"
         : "no-visible-override";
-  let keyringMetadata: "identified" | "not-identified" | "inconclusive" | "not-checked" =
-    "not-checked";
-  let keyringMetadataDiagnostic: string | null = null;
-  checkCancellation();
-  if (secretService === "running") {
-    try {
-      keyringMetadata = checkHostServiceKeyring(
-        codexService,
-        undefined,
-        credentialCommandEnvironment(),
-      )
-        ? "identified"
-        : "not-identified";
-    } catch (error) {
-      keyringMetadata = "inconclusive";
-      keyringMetadataDiagnostic = serviceKeyringFailureSummary(error);
-    }
-  }
   checkCancellation();
   const observationsConsistent =
     nativeVersion !== null &&
     secretService === "running" &&
     !diskFallbackReported &&
-    scopeCheck === "no-visible-override" &&
-    (global.count === 0 ? keyringMetadata === "not-identified" : keyringMetadata === "identified");
+    scopeCheck === "no-visible-override";
   return {
     service: codexService,
     nativeVersion,
@@ -120,15 +96,13 @@ export async function checkCodexCredentialHost(options: { signal?: AbortSignal }
     global,
     all,
     scopeCheck,
-    keyringMetadata,
-    keyringMetadataDiagnostic,
     diskFallbackReported,
     observationsConsistent,
     limitations: [
       "Read-only snapshot, not enrollment approval or synchronization validation.",
       "Codex/Pi auth files, ownership state and mount placement were not inspected.",
-      "Matching metadata supports but does not trace Docker's selected storage backend.",
-      "Native output and unrelated keyring metadata are withheld; no automatic recovery follows.",
+      "Secret Service availability and no reported fallback do not attest Docker's backend.",
+      "Native output is withheld; no keyring items inspected or automatic recovery attempted.",
     ],
   };
 }

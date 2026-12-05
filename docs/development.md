@@ -45,12 +45,12 @@ use synthetic host snapshots and mocked network boundaries, never real auth.
 The standalone probe is not part of startup. Focused checks:
 
 ```console
-node --test tests/credential-check.test.mts tests/codex-credential-sync.test.mts tests/credential-keyring-check.test.mts
+node --test tests/credential-check.test.mts tests/codex-credential-sync.test.mts
 node --test tests/launcher-config.test.mts tests/codex-placeholder-cli.test.mts
 ```
 
 These tests need no host keyring, real credential or sandbox recreation. See the
-[host sync contract](credential-sync.md) for what still blocks real enrollment.
+[host sync contract](credential-sync.md) for the safety requirements before real enrollment.
 
 ## Host Git review checks
 

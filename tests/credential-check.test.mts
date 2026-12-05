@@ -14,14 +14,13 @@ const ambient = "AMBIENT_SECRET_MUST_NOT_REACH_CHILDREN";
 type State = {
   global?: number;
   all?: number;
-  keyring?: "matching" | "unrelated";
   noService?: boolean;
+  failBus?: boolean;
   malformedBus?: boolean;
   malformedVersion?: boolean;
   failVersion?: boolean;
   failListing?: "global" | "all";
   unexpectedListing?: boolean;
-  metadataFailure?: boolean;
   delayAll?: boolean;
   diskFallback?: boolean;
 };
@@ -99,18 +98,9 @@ if (tool === 'sbx') {
     if (state.unexpectedListing) console.log(${JSON.stringify(privateOutput)});
   }
 } else if (tool === 'busctl') {
-  if (args.includes('NameHasOwner')) {
-    console.log(state.malformedBus ? ${JSON.stringify(privateOutput)} : state.noService ? 'b false' : 'b true');
-  } else {
-    if (args[2] !== 'get-property') process.exit(92);
-    const prop = args.at(-1);
-    if (state.metadataFailure) fail();
-    if (prop === 'Collections') console.log('ao 1 "/org/freedesktop/secrets/collection/login"');
-    else if (prop === 'Items') console.log(state.keyring ? 'ao 1 "/org/freedesktop/secrets/collection/login/1"' : 'ao 0');
-    else if (prop === 'Attributes') console.log('a{ss} 2 "account" "' + (state.keyring === 'matching' ? 'global:openai-codex' : 'unrelated-service') + '" "private" "' + ${JSON.stringify(privateOutput)} + '"');
-    else if (prop === 'Label') console.log('s "' + ${JSON.stringify(privateOutput)} + '"');
-    else process.exit(93);
-  }
+  if (!args.includes('NameHasOwner')) process.exit(92);
+  if (state.failBus) fail();
+  console.log(state.malformedBus ? ${JSON.stringify(privateOutput)} : state.noService ? 'b false' : 'b true');
 } else process.exit(94);
 `;
   for (const command of ["sbx", "busctl"]) {
@@ -154,10 +144,7 @@ if (tool === 'sbx') {
               event.args.includes("--quiet")),
         );
       } else {
-        assert.ok(
-          event.args.includes("NameHasOwner") ||
-            ["Collections", "Items", "Attributes", "Label"].includes(event.args.at(-1)!),
-        );
+        assert.ok(event.args.includes("NameHasOwner"), "no keyring items inspected");
       }
     }
     for (const file of protectedFiles) {
@@ -175,7 +162,7 @@ if (tool === 'sbx') {
 }
 
 test("read-only host check reports consistent absent/existing entries without opening auth or ownership state", (t) => {
-  for (const state of [{}, { global: 1, all: 1, keyring: "matching" }] as State[]) {
+  for (const state of [{}, { global: 1, all: 1 }] as State[]) {
     const f = fixture(t);
     f.configure(state);
     const result = f.run();
@@ -187,8 +174,6 @@ test("read-only host check reports consistent absent/existing entries without op
     assert.deepEqual(report.global, { status: "ok", count: state.global ?? 0 });
     assert.deepEqual(report.all, { status: "ok", count: state.all ?? 0 });
     assert.equal(report.scopeCheck, "no-visible-override");
-    assert.equal(report.keyringMetadata, state.keyring ? "identified" : "not-identified");
-    assert.equal(report.keyringMetadataDiagnostic, null);
     assert.equal(report.observationsConsistent, true);
     assert.equal(report.diskFallbackReported, false);
     assert.match(report.limitations.join(" "), /not enrollment approval/);
@@ -196,25 +181,23 @@ test("read-only host check reports consistent absent/existing entries without op
       report.limitations.join(" "),
       /ownership state and mount placement were not inspected/,
     );
-    assert.match(report.limitations.join(" "), /does not trace Docker/);
+    assert.match(report.limitations.join(" "), /do not attest Docker's backend/);
     f.check(result.stdout + result.stderr);
     assert.equal(f.events().filter((event) => event.tool === "sbx").length, 3);
   }
 });
 
-test("host check fails closed on unknown reads, overrides and inconclusive storage metadata", async (t) => {
+test("host check fails closed on unknown reads, overrides and reported disk fallback", async (t) => {
   for (const [name, state] of [
-    ["all-read-error", { global: 1, all: 1, keyring: "matching", failListing: "all" }],
-    ["global-read-error", { global: 1, all: 1, keyring: "matching", failListing: "global" }],
-    ["visible-override", { global: 1, all: 2, keyring: "matching" }],
-    ["ambiguous-global", { global: 2, all: 2, keyring: "matching" }],
+    ["all-read-error", { global: 1, all: 1, failListing: "all" }],
+    ["global-read-error", { global: 1, all: 1, failListing: "global" }],
+    ["visible-override", { global: 1, all: 2 }],
+    ["ambiguous-global", { global: 2, all: 2 }],
     ["unexpected-listing", { unexpectedListing: true }],
     ["missing-service", { noService: true }],
     ["malformed-service", { malformedBus: true }],
-    ["metadata-failure", { metadataFailure: true }],
-    ["unidentified-record", { global: 1, all: 1, keyring: "unrelated" }],
-    ["orphaned-record", { keyring: "matching" }],
-    ["reported-fallback", { global: 1, all: 1, keyring: "matching", diskFallback: true }],
+    ["service-read-error", { failBus: true }],
+    ["reported-fallback", { global: 1, all: 1, diskFallback: true }],
     ["malformed-version", { malformedVersion: true }],
     ["version-failure", { failVersion: true }],
   ] as [string, State][]) {
@@ -230,21 +213,8 @@ test("host check fails closed on unknown reads, overrides and inconclusive stora
         assert.deepEqual(report[state.failListing], { status: "unavailable", count: null });
         assert.equal(report.scopeCheck, "inconclusive");
       }
-      if (state.noService || state.malformedBus) {
-        assert.equal(report.keyringMetadata, "not-checked");
-        assert.equal(
-          f.events().some((event) => event.args[2] === "get-property"),
-          false,
-        );
-      }
-      if (state.metadataFailure) {
-        assert.equal(report.keyringMetadata, "inconclusive");
-        assert.equal(
-          report.keyringMetadataDiagnostic,
-          "Service.Collections: busctl failed (exit 1; error body withheld)",
-        );
-      } else {
-        assert.equal(report.keyringMetadataDiagnostic, null);
+      if (state.noService || state.malformedBus || state.failBus) {
+        assert.equal(report.secretService, state.noService ? "not-running" : "unavailable");
       }
       if (name === "visible-override" || name === "ambiguous-global") {
         assert.equal(report.scopeCheck, "refused");

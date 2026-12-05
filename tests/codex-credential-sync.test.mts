@@ -33,7 +33,6 @@ function login(
 
 type NativeState = {
   present?: boolean;
-  keyring?: boolean;
   noService?: boolean;
   overrides?: string[];
   mode?: string;
@@ -86,27 +85,22 @@ function save() { fs.writeFileSync(file, JSON.stringify(state)); }
 async function main() {
   if (tool === 'busctl') {
     if (args.includes('NameHasOwner')) return console.log(state.noService ? 'b false' : 'b true');
-    if (args[2] !== 'get-property') process.exit(91);
-    const prop = args.at(-1);
-    if (state.mode === 'metadata-error' || (state.mode === 'post-metadata-error' && state.present)) {
-      console.error(${JSON.stringify(privateError)}); process.exit(1);
-    }
-    if (prop === 'Collections') return console.log('ao 1 "/org/freedesktop/secrets/collection/login"');
-    if (prop === 'Items') return console.log(state.keyring ? 'ao 1 "/org/freedesktop/secrets/collection/login/1"' : 'ao 0');
-    if (prop === 'Attributes') return console.log('a{ss} 1 "account" "global:openai-codex"');
-    if (prop === 'Label') return console.log('s "Docker credential"');
-    process.exit(92);
+    // No item enumeration, metadata inspection, unlocking or secret retrieval.
+    process.exit(91);
   }
   if (tool !== 'sbx' || args[0] !== '--no-input') process.exit(93);
   if (args[1] !== 'secret') process.exit(94);
   if (args[2] === 'ls') {
     if (!args.includes('--quiet') || args[args.indexOf('--service') + 1] !== 'openai-codex') process.exit(95);
-    if (state.mode === 'all-read-error' && !args.includes('--global')) {
+    if ((state.mode === 'all-read-error' && !args.includes('--global')) ||
+        (state.mode === 'global-read-error' && args.includes('--global'))) {
       console.log('openai-codex'); console.error(${JSON.stringify(privateError)}); process.exit(1);
     }
     if (state.mode === 'listing-fallback') console.error('No keychain: credentials stored on disk');
     if (state.mode === 'wrong-name') return console.log('unexpected-service');
+    if (state.mode === 'duplicate') return console.log('openai-codex\nopenai-codex');
     if (state.present) console.log('openai-codex');
+    if (state.mode === 'override' && !args.includes('--global')) console.log('openai-codex');
     if (!args.includes('--global')) for (const name of state.overrides || []) console.log(name);
     return;
   }
@@ -125,8 +119,8 @@ async function main() {
   }
   if (state.delayMs) await new Promise(resolve => setTimeout(resolve, state.delayMs));
   if (state.mode === 'deny') { console.error(input + ${JSON.stringify(privateError)}); process.exit(1); }
-  state.present = true;
-  state.keyring = !['fallback', 'no-record'].includes(state.mode);
+  state.present = state.mode !== 'no-record';
+  if (state.mode?.startsWith('post-')) state.mode = state.mode.slice(5);
   state.generation = claims.sequence;
   if (state.mode === 'metadata-obstruction') fs.mkdirSync(${JSON.stringify(metadata)});
   if (state.nextSource) {
@@ -248,11 +242,8 @@ test("host sync enrolls only the access token through stdin, publishes minimal m
     f
       .events()
       .filter((event) => event.tool === "busctl")
-      .every(
-        (event) =>
-          event.args.includes("NameHasOwner") ||
-          ["Collections", "Items", "Attributes", "Label"].includes(event.args.at(-1)!),
-      ),
+      .every((event) => event.args.includes("NameHasOwner")),
+    "no keyring items are inspected before or after enrollment",
   );
   assert.equal(fs.existsSync(path.join(f.directory, "sbxenv.yaml")), false);
   assert.equal(fs.existsSync(path.join(f.home, ".pi")), false);
@@ -351,8 +342,6 @@ test("initial consent, global ownership, scoped overrides and account switching 
     "unowned",
     "override",
     "no-service",
-    "metadata-error",
-    "stale-keyring",
     "missing-owned",
     "account-switch",
     "pending",
@@ -365,19 +354,13 @@ test("initial consent, global ownership, scoped overrides and account switching 
       }
       const before = f.events().filter((event) => event.kind === "set").length;
       if (scenario === "unowned") {
-        f.configure({ present: true, keyring: true });
+        f.configure({ present: true });
       }
       if (scenario === "override") {
         f.configure({ overrides: ["sandbox:another/openai-codex"] });
       }
       if (scenario === "no-service") {
         f.configure({ noService: true });
-      }
-      if (scenario === "metadata-error") {
-        f.configure({ mode: "metadata-error" });
-      }
-      if (scenario === "stale-keyring") {
-        f.configure({ keyring: true });
       }
       if (scenario === "missing-owned") {
         f.configure({ present: false });
@@ -417,8 +400,6 @@ test("initial consent, global ownership, scoped overrides and account switching 
         unowned: /ownership\/existence does not match/,
         override: /Scoped service overrides/,
         "no-service": /running host Secret Service is required/,
-        "metadata-error": /metadata is inconclusive; no update attempted/,
-        "stale-keyring": /storage backend is unconfirmed/,
         "missing-owned": /ownership\/existence does not match/,
         "account-switch": /Account switch refused/,
         pending: /uncertain outcome/,
@@ -430,7 +411,13 @@ test("initial consent, global ownership, scoped overrides and account switching 
 });
 
 test("failed, unexpected and disk-fallback listings refuse enrollment and updates before mutation", (t) => {
-  for (const mode of ["all-read-error", "wrong-name", "listing-fallback"]) {
+  for (const mode of [
+    "global-read-error",
+    "all-read-error",
+    "wrong-name",
+    "duplicate",
+    "listing-fallback",
+  ]) {
     for (const enrolled of [false, true]) {
       const f = fixture(t);
       if (enrolled) {
@@ -446,11 +433,11 @@ test("failed, unexpected and disk-fallback listings refuse enrollment and update
       assert.equal(result.status, 1);
       assert.match(
         result.stderr,
-        mode === "all-read-error"
+        mode.endsWith("read-error")
           ? /Host credential command failed; output withheld/
-          : mode === "wrong-name"
-            ? /Scoped service overrides or ambiguous secret listings/
-            : /Docker reported disk fallback/,
+          : mode === "listing-fallback"
+            ? /Docker reported disk fallback/
+            : /Scoped service overrides or ambiguous secret listings/,
       );
       assert.equal(result.stderr.includes("global secret may have changed"), false);
       f.checkOutput(result);
@@ -469,29 +456,54 @@ test("failed, unexpected and disk-fallback listings refuse enrollment and update
 });
 
 test("native denial, fallback and post-write verification failures publish no metadata and are never retried automatically", async (t) => {
-  for (const mode of ["deny", "fallback", "no-record", "post-metadata-error"]) {
-    await t.test(mode, (t) => {
-      const f = fixture(t);
-      f.configure({ mode });
-      const result = f.run(["--enroll"]);
-      assert.equal(result.status, 1, result.stdout);
-      assert.match(result.stderr, /global secret may have changed/);
-      f.checkOutput(result);
-      assert.equal(fs.existsSync(f.metadata), false);
-      assert.equal(JSON.parse(fs.readFileSync(f.owner, "utf8")).status, "pending");
-      const second = f.run(["--enroll"]);
-      assert.equal(second.status, 1);
-      assert.match(second.stderr, /uncertain outcome/);
-      assert.equal(f.events().filter((event) => event.kind === "set").length, 1);
-      assert.equal(fs.existsSync(path.join(f.stateDirectory, "sync.lock")), false);
-      assert.ok(
-        f
-          .events()
-          .filter((event) => event.tool === "sbx")
-          .every((event) => event.args[2] !== "rm"),
-        "no automatic secret cleanup or rollback",
-      );
-    });
+  for (const mode of [
+    "deny",
+    "fallback",
+    "no-record",
+    "post-global-read-error",
+    "post-all-read-error",
+    "post-wrong-name",
+    "post-duplicate",
+    "post-override",
+    "post-listing-fallback",
+  ]) {
+    for (const enrolled of [false, true]) {
+      await t.test(`${mode}/${enrolled ? "update" : "enroll"}`, (t) => {
+        const f = fixture(t);
+        if (enrolled) {
+          f.enroll();
+        }
+        const before = f.events().filter((event) => event.kind === "set").length;
+        f.configure({ mode });
+        const result = f.run(enrolled ? [] : ["--enroll"]);
+        assert.equal(result.status, 1, result.stdout);
+        assert.match(result.stderr, /global secret may have changed/);
+        if (mode === "no-record") {
+          assert.match(result.stderr, /not identified in Docker's secret listing/);
+        } else if (mode.endsWith("read-error")) {
+          assert.match(result.stderr, /Host credential command failed; output withheld/);
+        } else if (mode === "fallback" || mode === "post-listing-fallback") {
+          assert.match(result.stderr, /Docker reported disk fallback/);
+        } else if (mode !== "deny") {
+          assert.match(result.stderr, /Scoped service overrides or ambiguous secret listings/);
+        }
+        f.checkOutput(result);
+        assert.equal(fs.existsSync(f.metadata), false);
+        assert.equal(JSON.parse(fs.readFileSync(f.owner, "utf8")).status, "pending");
+        const second = f.run(enrolled ? [] : ["--enroll"]);
+        assert.equal(second.status, 1);
+        assert.match(second.stderr, /uncertain outcome/);
+        assert.equal(f.events().filter((event) => event.kind === "set").length, before + 1);
+        assert.equal(fs.existsSync(path.join(f.stateDirectory, "sync.lock")), false);
+        assert.ok(
+          f
+            .events()
+            .filter((event) => event.tool === "sbx")
+            .every((event) => event.args[2] !== "rm"),
+          "no automatic secret cleanup or rollback",
+        );
+      });
+    }
   }
 });
 

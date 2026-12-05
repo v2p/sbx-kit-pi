@@ -74,8 +74,8 @@ function fixture(t: TestContext) {
   fs.writeFileSync(
     path.join(bin, "busctl"),
     `#!${process.execPath}
-const property = process.argv.at(-1);
-console.log(process.argv.includes('NameHasOwner') ? 'b true' : property === 'Collections' ? 'ao 1 "/collection"' : property === 'Items' ? 'ao 1 "/item"' : property === 'Attributes' ? 'a{ss} 1 "account" "global:openai-codex"' : 's "Docker"');
+if (!process.argv.includes('NameHasOwner')) process.exit(95);
+console.log('b true');
 `,
     { mode: 0o755 },
   );
