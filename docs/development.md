@@ -39,18 +39,58 @@ completion dispatch are tested automatically, without editing shell startup file
 
 ## Codex credential adapter development
 
-Follow the [integration plan](credential-proxy-plan.md). Docker is the proxy; the
-checkout now connects host synchronization to the production Pi adapter. Tests
-use synthetic host snapshots and mocked network boundaries, never real auth.
-The standalone probe is not part of startup. Focused checks:
+Follow the [authentication contract](credential-sync.md). Docker is the proxy;
+the kit supplies host synchronization and a narrow Pi bearer adapter, not its
+own OAuth login/refresh implementation. Focused checks:
 
 ```console
-node --test tests/credential-check.test.mts tests/codex-credential-sync.test.mts
+node --test tests/codex-credential-sync.test.mts tests/codex-placeholder.test.mts
 node --test tests/launcher-config.test.mts tests/codex-placeholder-cli.test.mts
 ```
 
-These tests need no host keyring, real credential or sandbox recreation. See the
-[host sync contract](credential-sync.md) for the safety requirements before real enrollment.
+These tests use synthetic snapshots and mocked native/network boundaries; they
+need no host keyring, real credential, CA setup or sandbox recreation. Keep
+coverage of enrollment/ownership, account changes, scoped ambiguity, pending
+state, cancellation, approval refusal, guest credentials and both transports.
+`make image` also runs the production entrypoint tests against packaged code.
+
+### Credential validation
+
+Keep these evidence levels separate:
+
+- **Fixtures:** synchronization, launcher approval/refusal, the production
+  provider/entrypoint, print/JSON, both transports, classifier isolation and TUI
+  compaction. These do not prove native Docker approval or Codex acceptance.
+- **Published image:** `docker.io/vposvistelik/sbx-kit-pi:0.10.0` (`linux/amd64`)
+  passed runtime smoke checks and all 9 packaged entrypoint tests before
+  publication. Registry index digest:
+  `sha256:d13b5b2d3134b407c41bc05182afff3ea85bb69dadb92867401d826d150bf5d2`.
+- **Owner-reported live sessions:** successful test-sandbox sessions after
+  granting the `openai-codex.apiKey` approval for `chatgpt.com`. OAuth-only
+  approval did not authorize injection. Transport monitoring remains with the
+  owner; successful requests alone do not prove which transport Pi used.
+- **Synthetic native observations:** Docker substituted stored bearers over
+  fresh SSE/WebSocket connections, including after an owned rotation without
+  recreation. After removal the endpoint rejected the placeholder; this was
+  authentication failure, not pre-egress suppression. On the tested `sbx
+  v0.55.0`, adding a scoped secret alongside a global one made the all-scopes
+  listing fail; explicit scoped/global reads still succeeded. A failed read
+  must never mean an empty listing. This does not establish backend attestation,
+  transport override precedence, or revocation of established connections.
+
+Remaining host checks require separate approval and isolated resources:
+
+1. Native first-run approve/decline and withheld-credential behavior, plus
+   existing-sandbox approval repair with the current launcher.
+2. Shared-secret rotation, expiry/removal, account consistency and binding/network
+   denials without disrupting existing consumers. Test established WebSockets
+   separately from fresh connections.
+3. Fresh creation and existing-sandbox attachment/recreation with the deployed
+   image. Save sandbox-local data before approving recreation.
+
+Do not enroll real credentials, publish/deploy an image, remove a shared secret
+or recreate a sandbox merely to finish a checklist. No host CA/trust changes or
+daemon restart are part of production authentication setup.
 
 ## Host Git review checks
 

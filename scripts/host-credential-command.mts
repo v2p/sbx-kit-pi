@@ -1,14 +1,11 @@
-// Host-only native-command boundary shared by synchronization and read-only checks.
+// Bounded host-only native commands for Codex synchronization.
 import { spawn } from "node:child_process";
 import { codexService } from "./codex-credential-metadata.mts";
 
-export type CredentialListing =
-  { status: "ok" | "unexpected"; count: number } | { status: "unavailable"; count: null };
-
-export function credentialListing(output: string | undefined): CredentialListing {
-  if (output === undefined) {
-    return { status: "unavailable", count: null };
-  }
+export function credentialListing(output: string): {
+  status: "ok" | "unexpected";
+  count: number;
+} {
   const names = output.trim() ? output.trim().split(/\s+/) : [];
   return {
     status: names.every((name) => name === codexService) ? "ok" : "unexpected",
@@ -29,7 +26,7 @@ export function credentialDiskFallbackReported(result: {
 
 // Deliberately exclude ambient provider credentials, Node preloads and debugging.
 // Local sbx/busctl need the user's home, configuration and desktop D-Bus session.
-export function credentialCommandEnvironment(): NodeJS.ProcessEnv {
+function credentialCommandEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const name of [
     "PATH",

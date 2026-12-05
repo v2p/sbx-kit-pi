@@ -42,8 +42,8 @@ all additional kits must be v3 mixins. Environment files remain schema v1.
 
 The launcher appends a stable private YAML layer under
 `$XDG_STATE_HOME/sbx-pi/sandboxes/` (default `~/.local/state/sbx-pi/sandboxes/`).
-This supplies the installed checkout's Pi kit and session mount, plus default
-agent and name values only when missing. Omitting `workspace` keeps native
+This supplies the installed checkout's Pi kit, session mount and required Codex
+binding request, plus default agent and name values only when missing. Omitting `workspace` keeps native
 mountless behavior. Native lists concatenate; user YAML is not copied or flattened.
 On launch, only explicit `--kit`/`--no-kits` options rewrite the project's kit list; other
 settings and comments are preserved. Do not repeat the launcher's
@@ -70,22 +70,13 @@ checked before synchronizing. Parameterized names remain supported in plans.
 The entrypoint receives only nonsecret account/expiry process metadata; no auth
 file or private synchronization state is mounted.
 
-The private adapter declares `bindings.openai-codex.apiKey.domains: [chatgpt.com]`
-so Docker includes that request in its native environment approval plan, even
-though startup is detached. This is a request, not automatic permission: the
-launcher never edits host `credentials.yaml` or forces approval. The bearer is a
-Codex OAuth access token, but the kit uses Docker's **API-key mechanism** for
-injection; an `oauth` approval alone is insufficient.
-
-After native startup, a read-only check verifies the host's required API-key
-binding before Pi runs. Missing, wrong-domain, OAuth-only or unreadable approvals
-stop launch with a clear error. A detached sandbox being created is not proof
-that Docker granted its credential request. Existing sandboxes may not
-re-provision bindings; explicitly review/approve the binding on the host, then
-relaunch. Do not re-enroll or recreate merely to repair approval. Existing OAuth
-and unrelated approvals are left to Docker to preserve. Native environment
-removal does not prune global bindings unless explicitly requested; the launcher
-never passes `--prune-bindings`.
+The adapter requests `openai-codex.apiKey` for `chatgpt.com` through the native
+plan; a read-only check requires that approval before entering Pi. OAuth-only
+approval is insufficient. The launcher never writes host approvals or passes
+`--prune-bindings` when removing an environment. See the
+[authentication contract](credential-sync.md#docker-binding-approval) for the
+required binding and recovery from missing approval, without re-enrollment or
+recreation.
 
 ## Explicit host credential synchronization
 
@@ -94,8 +85,8 @@ or loading project configuration/RPC. Ordinary launches call the same code after
 explicit first enrollment. Only the access token reaches Docker's secret store;
 successful stdout is nonsecret account/expiry JSON. No project, sandbox scope or
 manual token arguments are accepted. `--enroll` does not adopt an unowned secret
-or authorize account switching. See the [remaining host gates](credential-sync.md)
-before real use; owner-reported session smoke tests do not cover the full lifecycle.
+or authorize account switching. See [Codex authentication](credential-sync.md)
+for private-path requirements, state and uncertain-write handling.
 Help, completion, config and planning never read credentials or synchronize.
 
 ## Launcher diagnostics and Docker plans
@@ -149,8 +140,9 @@ it), session directory and ordered YAML layers to **stderr**. Then delegates to
 **stdout and exit status** pass through unchanged, so output can be redirected
 without mixing in the launcher context.
 
-The final YAML layer adds the Pi kit, host-backed session mount, default identity
-when omitted, and optional supplemental network-policy kit. It is generated using
+The final YAML layer adds the Pi kit, host-backed session mount, required Codex
+binding request, default identity when omitted, and optional supplemental
+network-policy kit. It is generated using
 the same code and paths as launch. To reproduce the plan with native `sbx`, pass
 all printed YAML paths in order and the same environment arguments.
 
@@ -163,7 +155,8 @@ or starts Pi. It rejects `--recreate`, Pi arguments and kit edits;
 Docker's plan is a **change preview**, not a complete effective-config dump or
 runtime monitor; unchanged/approved entries can be omitted. Workspace, kit, port,
 credential-routing and resource changes take effect on recreation. Secret-value
-updates apply to new requests without recreation; Local kit contents and
+updates and granting a missing binding approval do not require recreation.
+Local kit contents and
 mutable references may change without a detectable plan difference. See Docker's
 [plan semantics](https://docs.docker.com/ai/sandboxes/configuration/environment-files/#review-an-environment-plan).
 

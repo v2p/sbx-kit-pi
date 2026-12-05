@@ -131,7 +131,8 @@ replaces the bearer outside the guest. The resolver rechecks expiry on each
 request; neither Pi nor the kit refreshes it. Codex alone owns host login/refresh.
 To pick up a refreshed host snapshot and metadata, relaunch via `sbx-pi`.
 
-This checkout integration is fixture-tested, not a deployed/live-authentication
-claim. See the [remaining validation plan](credential-proxy-plan.md) and
-[host sync contract](credential-sync.md), including global account consistency,
-uncertain writes and established-connection limitations.
+See [Codex authentication](credential-sync.md) for enrollment, Docker approval,
+global account consistency, uncertain writes and sign out. Published-image and
+owner-reported live smoke results are recorded separately from fixture tests in
+[development validation](development.md#credential-validation); full lifecycle
+and denial validation remains.

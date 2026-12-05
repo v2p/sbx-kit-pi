@@ -30,6 +30,7 @@ usage() {
     'It defaults to 2g memory and refuses to overwrite an existing file.' \
     'Codex owns login/refresh on the host. Launch synchronizes its access-token snapshot to Docker.' \
     'credential-sync --enroll explicitly approves first storage; unowned secrets/account switches are refused.' \
+    'Launch separately requires Docker API-key binding approval for openai-codex on chatgpt.com.' \
     'No real token or auth file enters Pi. Launch requires a literal native sandbox name.' \
     'test-rpc git-commit tests host approval/signing without creating a repository commit.' \
     'config-show prints launcher paths, sandbox identity, session storage and host RPC policy as JSON.' \
@@ -223,7 +224,8 @@ if [[ $config_command == plan-show ]]; then
     printf '  %s\n' "${environment_paths[@]}"
     printf '%s\n' \
       'Docker plan follows; no changes will be applied.' \
-      'Resource, workspace, kit, port, and credential changes require recreation to take effect.'
+      'Resource, workspace, kit, port, and credential-routing changes require recreation.' \
+      'Secret snapshot updates and binding approval do not require recreation.'
   } >&2
   sbx env plan "${environment_paths[@]}" "${native_args[@]}"
   exit

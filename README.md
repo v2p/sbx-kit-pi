@@ -4,13 +4,10 @@ Run [Pi](https://github.com/earendil-works/pi) in a Docker Sandbox with Codex
 access from your ChatGPT subscription. Uses OpenAI OAuth—not an API key or API
 billing.
 
-**Development cutover:** this checkout uses Docker-managed bearer injection.
-The 0.10.0 image is published, and the owner reports successful live session
-smoke tests in a test sandbox. Credential lifecycle and denial tests remain.
-Real enrollment and deployment require separate approval and the
-[host safety checks](docs/credential-sync.md).
-Do not recreate an existing sandbox until the tested image is available and your
-sandbox-local data is backed up. See the [remaining plan](docs/credential-proxy-plan.md).
+Codex owns login and refresh on the host. Docker stores and injects the access
+token; the guest receives only nonsecret account/expiry metadata. See
+[authentication and safety](docs/credential-sync.md) and
+[validation status](docs/development.md#credential-validation).
 
 ## Get started
 
@@ -28,9 +25,13 @@ npm ci --omit=dev --ignore-scripts
 make install
 ```
 
-Ensure `~/.local/bin` is in your `PATH`, then launch from your project:
+Ensure `~/.local/bin` is in your `PATH`. Before enrollment, keep Codex home and
+synchronization state outside **every** guest-writable mount; review the
+[host safety requirements](docs/credential-sync.md#setup-and-everyday-use).
+For approved first setup, enroll once on the host, then launch from your project:
 
 ```console
+sbx-pi credential-sync --enroll
 cd ~/Projects/my-project
 sbx-pi
 ```
@@ -39,14 +40,13 @@ The launcher creates `sbxenv.yaml` if needed, then Docker Sandbox creates a sand
 using the public image in `sbx-kit-pi.yaml`. On later runs, the same command reuses
 the configuration and attaches to that project's sandbox automatically.
 
-After the development gates above are cleared, enroll once on the host with
-`sbx-pi credential-sync --enroll`, then approve Docker's `openai-codex` **API-key
-binding for `chatgpt.com`** in the native environment plan when launching. An
-OAuth-only approval is not sufficient. The launcher checks approval before Pi
-starts; it never grants permission itself. Existing unowned secrets and account changes are refused.
-Each launch synchronizes Codex's current access-token snapshot; Codex alone owns
-login and refresh. Only nonsecret account/expiry metadata enters Pi. There is no
-guest `/login openai-codex` or auth-file import path.
+When launching, approve Docker's `openai-codex` **API-key binding for
+`chatgpt.com`** in the native environment plan. OAuth-only approval is not
+sufficient. The launcher checks approval before Pi starts; it never grants
+permission itself. Enrollment refuses existing unowned secrets and account
+changes. Each subsequent launch synchronizes automatically; use
+`sbx-pi credential-sync` to update the snapshot without starting Pi.
+There is no guest `/login openai-codex` or auth-file import path.
 
 The default model is `gpt-6.1-sol`; use `/model` to change it. If the snapshot
 expires during a session, use Codex on the host to refresh, then relaunch Pi.
@@ -92,16 +92,18 @@ sbx-pi --recreate
 **This deletes sandbox-local changes**, including installed tools and local Pi
 state. Your mounted project files and saved sessions survive. The host service
 snapshot remains shared; a launch sends fresh account/expiry metadata. The
-launcher refuses old or unrecorded authentication configurations rather than
-attaching to a passthrough image. Existing guest Codex records are refused and
-never deleted automatically; preserve unrelated credentials and user data before
-explicitly removing only that record or approving recreation.
+launcher refuses changed or unverified recorded kit configurations. Existing
+guest Codex records are refused and never deleted automatically; preserve
+unrelated credentials and user data before explicitly removing only that record
+or approving recreation.
 
 For native environments, Docker owns planning, approval, and reconciliation.
 Workspace, kit, port, credential-routing, and resource changes require recreation;
 environment/session changes follow `sbx env` behavior. Changes to the Pi kit or
-supplemental allowed hosts also require recreation. Run `sbx-pi plan-show` to inspect
-the native plan. The launcher does not check for new kit releases.
+supplemental allowed hosts also require recreation. Updating the secret snapshot
+or granting a missing binding approval does **not** require recreation.
+Run `sbx-pi plan-show` to inspect the native plan. The launcher does not check
+for new kit releases.
 
 ## Configure the sandbox
 
@@ -175,7 +177,8 @@ credential approvals, and organization policies remain in force.
 Launches walk upward to the nearest directory containing `sbxenv.yaml` or
 `sbx-pi.toml`, loading both when present. Docker resolves paths and merges YAML;
 the launcher does not flatten YAML into CLI flags. It adds a stable, private YAML
-layer outside the workspace containing its Pi kit and persistent session mount.
+layer outside the workspace containing its Pi kit, persistent session mount,
+and required credential-binding request.
 Only missing `agent` and `name` values receive launcher defaults. Omitting
 `workspace` retains Docker's mountless behavior.
 The agent must match this checkout's directory name (`sbx-kit-pi` by default);
@@ -395,8 +398,9 @@ and launch-only options. `plan-show` requires existing YAML and may refresh only
 private adapter/network-kit files outside the workspace; it does not create session
 directories or run lifecycle/RPC handlers. The plan shows changes, not a full
 configuration dump: unchanged settings can be omitted. Resource, workspace, kit,
-port, and credential changes need recreation to take effect. Docker's plan does
-not detect all changes inside local kits or mutable references; recreate explicitly
+port, and credential-routing changes need recreation to take effect; secret
+snapshot updates and missing binding approvals do not. Docker's plan does not
+detect all changes inside local kits or mutable references; recreate explicitly
 when those change. See [configuration details](docs/configuration.md#launcher-diagnostics-and-docker-plans).
 
 Copyable TOML examples are in [`examples/config/`](examples/config/).
@@ -452,6 +456,7 @@ this service's host bookkeeping deliberately before re-enrollment; see the
 
 ## More details
 
+- [Codex authentication](docs/credential-sync.md): enrollment, approval, expiry, sign out, and uncertain writes
 - [Runtime behavior](docs/runtime.md): token usage, notifications, instruction preprocessing, and persistence
 - [Configuration details](docs/configuration.md): aliases and applied state
 - [Host RPC](docs/host-rpc.md): permissions, Git review/signing, handlers, and audit logs

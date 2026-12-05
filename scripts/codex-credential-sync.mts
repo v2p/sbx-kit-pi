@@ -22,12 +22,12 @@ import {
 class CredentialSyncError extends Error {}
 
 const usage = `Usage: sbx-pi credential-sync [--enroll]
-       ./scripts/credential-sync [--enroll]
 
 Host-only, Linux Secret Service required. Reads Codex's current access token;
 never logs in, refreshes, copies the auth file, or starts a sandbox.
 On success stdout is nonsecret account/expiry JSON for the launcher.
 --enroll explicitly authorizes initial storage in the global openai-codex service.
+It does not grant Docker's separate API-key binding approval for chatgpt.com.
 Existing unowned secrets and account changes are refused, not adopted/overwritten.
 Subsequent calls update only this command's enrolled account using stdin.
 
