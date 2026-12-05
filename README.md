@@ -40,8 +40,10 @@ using the public image in `sbx-kit-pi.yaml`. On later runs, the same command reu
 the configuration and attaches to that project's sandbox automatically.
 
 After the development gates above are cleared, enroll once on the host with
-`sbx-pi credential-sync --enroll`, then approve Docker's `openai-codex` service
-binding when launching. Existing unowned secrets and account changes are refused.
+`sbx-pi credential-sync --enroll`, then approve Docker's `openai-codex` **API-key
+binding for `chatgpt.com`** in the native environment plan when launching. An
+OAuth-only approval is not sufficient. The launcher checks approval before Pi
+starts; it never grants permission itself. Existing unowned secrets and account changes are refused.
 Each launch synchronizes Codex's current access-token snapshot; Codex alone owns
 login and refresh. Only nonsecret account/expiry metadata enters Pi. There is no
 guest `/login openai-codex` or auth-file import path.

@@ -303,9 +303,11 @@ sbx env run "${environment_paths[@]}" "${native_args[@]}" --detach
 if (( ! sandbox_exists || recreate_existing )); then
   node "$kit_dir/scripts/launcher-config.mts" record "$config_file"
 fi
-# env run has no agent-argument passthrough. env exec keeps Docker's environment
-# resolution while allowing Pi arguments. The image and native exec both use
-# this wrapper, which owns the provider, model, and bundled extension defaults.
+# Docker owns binding approval. A detached start is not proof it was granted.
+node "$kit_dir/scripts/launcher-config.mts" credential-binding-check
+# Provisioning/approval completes before the guest starts. env exec keeps metadata
+# process-scoped and allows Pi arguments. The image and native exec both use this
+# wrapper, which owns the provider, model, and bundled extension defaults.
 terminal_args=(-i)
 if [[ -t 0 && -t 1 ]]; then terminal_args+=(-t); fi
 sbx env exec "${terminal_args[@]}" "${environment_paths[@]}" "${native_args[@]}" -- /usr/bin/env "SBX_PI_CODEX_METADATA=$codex_metadata" /opt/sbx-kit-pi/scripts/container-entrypoint "${pi_args[@]}"

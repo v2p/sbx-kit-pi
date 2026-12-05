@@ -17,6 +17,10 @@ Before writing, successful names-only `sbx secret ls` calls for the global and a
 
 The [synthetic scope experiment](credential-probe.md#native-scope-listing-experiment) showed that an all-scopes read can *fail* when a scoped override exists; failure must never mean “empty.” No existing native secret is automatically adopted or deleted. Unrelated keyring items are left untouched.
 
+## Credential approval
+
+Synchronization stores the snapshot; it does not authorize its use. The launcher's private environment requests the `openai-codex` API-key binding for `chatgpt.com` through Docker's native approval plan, then checks the saved approval before entering Pi. OAuth-only approval is not enough. The launcher never writes host approval files or forces acceptance; see [launch approval](configuration.md#native-environments) for the startup flow.
+
 ## Read-only review
 
 `./scripts/credential-check` reports native version, Secret Service availability, global/all-scopes names-only counts and reported disk fallback. It does not open auth files or enrollment state, inspect keyring items, retrieve secret values, enroll, or start a sandbox. Its JSON is suitable for review; do not share raw listings or credential files. Exit 0 means the observations agree, **not** that enrollment is approved or that the backend, private paths or source account have been independently verified. This optional checker is not another step for every launch.

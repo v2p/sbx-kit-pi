@@ -62,13 +62,30 @@ approval. The launcher never supplies `--force` for planning or provisioning.
 `sbx-pi plan-show` uses `sbx env plan`; `--recreate` removes resources with
 `sbx env rm --force`, then runs the current environment. Forced removal is requested only by `--recreate`.
 
-Launch uses `sbx env run --detach`, followed by `sbx env exec` with the kit's
-entrypoint and Pi arguments, since native `env run` has no agent argument
-passthrough. An interactive terminal is allocated when stdin/stdout are terminals.
+Launch uses `sbx env run --detach` to complete provisioning before `sbx env exec`
+starts the kit's entrypoint with Pi arguments and process-scoped metadata.
+An interactive terminal is allocated when stdin/stdout are terminals.
 Launch requires a literal native sandbox name so existing authentication can be
 checked before synchronizing. Parameterized names remain supported in plans.
 The entrypoint receives only nonsecret account/expiry process metadata; no auth
 file or private synchronization state is mounted.
+
+The private adapter declares `bindings.openai-codex.apiKey.domains: [chatgpt.com]`
+so Docker includes that request in its native environment approval plan, even
+though startup is detached. This is a request, not automatic permission: the
+launcher never edits host `credentials.yaml` or forces approval. The bearer is a
+Codex OAuth access token, but the kit uses Docker's **API-key mechanism** for
+injection; an `oauth` approval alone is insufficient.
+
+After native startup, a read-only check verifies the host's required API-key
+binding before Pi runs. Missing, wrong-domain, OAuth-only or unreadable approvals
+stop launch with a clear error. A detached sandbox being created is not proof
+that Docker granted its credential request. Existing sandboxes may not
+re-provision bindings; explicitly review/approve the binding on the host, then
+relaunch. Do not re-enroll or recreate merely to repair approval. Existing OAuth
+and unrelated approvals are left to Docker to preserve. Native environment
+removal does not prune global bindings unless explicitly requested; the launcher
+never passes `--prune-bindings`.
 
 ## Explicit host credential synchronization
 
@@ -78,7 +95,7 @@ explicit first enrollment. Only the access token reaches Docker's secret store;
 successful stdout is nonsecret account/expiry JSON. No project, sandbox scope or
 manual token arguments are accepted. `--enroll` does not adopt an unowned secret
 or authorize account switching. See the [remaining host gates](credential-sync.md)
-before real use: this checkout has not been deployed or live-validated.
+before real use; owner-reported session smoke tests do not cover the full lifecycle.
 Help, completion, config and planning never read credentials or synchronize.
 
 ## Launcher diagnostics and Docker plans

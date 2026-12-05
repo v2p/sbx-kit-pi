@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { copyCodexKit } from "./helpers/codex-kit.mts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,6 +52,11 @@ function fixture(t: TestContext) {
   ).toString("base64url");
   const codex = path.join(home, ".codex");
   const privateState = path.join(env.XDG_STATE_HOME, "sbx-pi/credentials/openai-codex");
+  const approvalFile = path.join(configHome, "sbx/credentials.yaml");
+  const saveApprovals = (value: unknown) => {
+    fs.mkdirSync(path.dirname(approvalFile), { recursive: true });
+    fs.writeFileSync(approvalFile, stringifyYaml(value), { mode: 0o600 });
+  };
   // Created lazily below so diagnostics can still assert no state writes.
   const prepareAuth = () => {
     if (fs.existsSync(path.join(codex, "auth.json"))) {
@@ -115,12 +120,29 @@ if (args[0] === '--no-input') {
   if (args[1] === 'rm') fs.rmSync(process.env.MOCK_STATE, { force: true });
   if (args[1] === 'run') {
     if (process.env.MOCK_FAIL) process.exit(1);
+    if (process.env.MOCK_APPROVAL === 'decline') {
+      console.error('Native environment approval declined'); process.exit(23);
+    }
     const yaml = require(${JSON.stringify(path.join(root, "node_modules/yaml"))});
     let name;
     for (const arg of args.slice(2)) {
       if (!arg.endsWith('.yaml')) continue;
       const value = yaml.parse(fs.readFileSync(arg, 'utf8'));
       name = value.name ?? name;
+      // Simulate native plan approval/application, not launcher permission.
+      if (value.bindings && process.env.MOCK_APPROVAL !== 'withhold') {
+        const file = ${JSON.stringify(approvalFile)};
+        const saved = fs.existsSync(file) ? yaml.parse(fs.readFileSync(file, 'utf8')) : {};
+        saved.bindings ||= {};
+        for (const [service, binding] of Object.entries(value.bindings)) {
+          const current = saved.bindings[service] ||= {};
+          for (const [mechanism, request] of Object.entries(binding)) {
+            current[mechanism] = { domains: [...new Set([...(current[mechanism]?.domains || []), ...request.domains])] };
+          }
+        }
+        fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+        fs.writeFileSync(file, yaml.stringify(saved));
+      }
     }
     fs.writeFileSync(process.env.MOCK_STATE, name || 'parameterized-name');
   }
@@ -153,7 +175,20 @@ if (args[0] === '--no-input') {
       .split("\n")
       .map((line) => JSON.parse(line) as string[])
       .filter((args) => args[0] !== "--no-input");
-  return { dir, workspace, subdir, manifest, global, env, run, show, calls, prepareAuth };
+  return {
+    dir,
+    workspace,
+    subdir,
+    manifest,
+    global,
+    env,
+    run,
+    show,
+    calls,
+    prepareAuth,
+    approvalFile,
+    saveApprovals,
+  };
 }
 
 test("config-show diagnoses launcher paths without Docker or writes and matches the launch adapter", (t) => {
@@ -274,6 +309,7 @@ test("host RPC commands use global defaults and resolve relative executables out
 
 test("launcher connects configured consumers to the queue, including shutdown drain", (t) => {
   const f = fixture(t);
+  f.saveApprovals({ bindings: { "openai-codex": { apiKey: { domains: ["chatgpt.com"] } } } });
   const script = path.join(path.dirname(f.global), "consumer.mjs");
   const output = path.join(f.dir, "received.json");
   fs.writeFileSync(
@@ -829,6 +865,7 @@ test("parameterized sandbox names require explicit recreation when saving change
 
 test("launcher delivers default notifications without private Pi arguments", (t) => {
   const f = fixture(t);
+  f.saveApprovals({ bindings: { "openai-codex": { apiKey: { domains: ["chatgpt.com"] } } } });
   const output = path.join(f.dir, "notification.json");
   fs.writeFileSync(
     path.join(f.dir, "bin/notify-send"),
@@ -1120,6 +1157,112 @@ test("supplemental allowed hosts become sandbox-only permissions and require rec
   });
   fs.writeFileSync(f.manifest, 'schema_version = 1\n[network]\nallow = "invalid"');
   assert.equal(f.run().status, 2);
+});
+
+test("native planning requests the Codex API-key binding while preserving existing approvals", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.subdir, "sbxenv.yaml"), 'schemaVersion: "1"\n');
+  const previous = {
+    bindings: {
+      "openai-codex": { oauth: { domains: ["auth.openai.com"] } },
+      "other-service": { apiKey: { domains: ["other.example"] } },
+    },
+  };
+  f.saveApprovals(previous);
+  const planned = f.run(["plan-show"], { SBX_PI_HOST_RPC_ALLOW: "off" });
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.deepEqual(parseYaml(fs.readFileSync(f.approvalFile, "utf8")), previous);
+  const plan = f.calls().find((call) => call[1] === "plan")!;
+  const overlay = parseYaml(fs.readFileSync(plan.at(-1)!, "utf8"));
+  assert.deepEqual(overlay.bindings, {
+    "openai-codex": { apiKey: { domains: ["chatgpt.com"] } },
+  });
+  assert.equal(overlay.secrets, undefined, "no token provisioned through environment YAML");
+  const result = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(parseYaml(fs.readFileSync(f.approvalFile, "utf8")), {
+    bindings: {
+      ...previous.bindings,
+      "openai-codex": {
+        ...previous.bindings["openai-codex"],
+        apiKey: { domains: ["chatgpt.com"] },
+      },
+    },
+  });
+  assert.ok(f.calls().some((call) => call[1] === "exec"));
+  assert.ok(f.calls().every((call) => !call.includes("--force")));
+});
+
+test("declining native credential approval never starts Pi or rewrites approvals", (t) => {
+  const f = fixture(t);
+  f.saveApprovals({ bindings: { "openai-codex": { oauth: { domains: ["auth.openai.com"] } } } });
+  const previous = fs.readFileSync(f.approvalFile);
+  const result = f.run([], { MOCK_APPROVAL: "decline", SBX_PI_HOST_RPC_ALLOW: "off" });
+  assert.equal(result.status, 23, result.stderr);
+  assert.match(result.stderr, /Native environment approval declined/);
+  assert.deepEqual(fs.readFileSync(f.approvalFile), previous);
+  assert.equal(fs.existsSync(f.env.MOCK_STATE), false);
+  assert.equal(
+    f.calls().some((call) => call[1] === "exec"),
+    false,
+  );
+  assert.ok(f.calls().every((call) => !call.includes("--force")));
+});
+
+test("withheld or unreadable approvals stop Pi in fresh/existing sandboxes without automatic repair", async (t) => {
+  for (const existing of [false, true]) {
+    for (const mode of ["missing", "oauth-only", "wrong-domain", "malformed"]) {
+      await t.test(`${existing ? "existing" : "fresh"}/${mode}`, (t) => {
+        const f = fixture(t);
+        if (existing) {
+          const initial = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
+          assert.equal(initial.status, 0, initial.stderr);
+        }
+        const before = existing ? f.calls().filter((call) => call[1] === "exec").length : 0;
+        if (mode === "missing") {
+          fs.rmSync(f.approvalFile, { force: true });
+        } else {
+          f.saveApprovals({
+            bindings: {
+              "openai-codex":
+                mode === "oauth-only"
+                  ? { oauth: { domains: ["chatgpt.com"] } }
+                  : { apiKey: { domains: ["other.example"] } },
+            },
+          });
+          if (mode === "malformed") {
+            fs.writeFileSync(f.approvalFile, "bindings: [PRIVATE_APPROVAL_DETAILS");
+          }
+        }
+        const previous = fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null;
+        const options = { MOCK_APPROVAL: "withhold", SBX_PI_HOST_RPC_ALLOW: "off" };
+        const result = f.run([], options);
+        assert.equal(result.status, 2, result.stderr);
+        assert.match(
+          result.stderr,
+          mode === "malformed"
+            ? /approvals could not be checked/
+            : /Missing Docker credential approval/,
+        );
+        assert.match(result.stderr, /Pi was not started/);
+        assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_APPROVAL_DETAILS/);
+        assert.equal(f.calls().filter((call) => call[1] === "exec").length, before);
+        assert.deepEqual(
+          fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null,
+          previous,
+        );
+        // Explicit host approval permits retry without re-enrollment or recreation.
+        f.saveApprovals({ bindings: { "openai-codex": { apiKey: { domains: ["chatgpt.com"] } } } });
+        const resumed = f.run([], options);
+        assert.equal(resumed.status, 0, resumed.stderr);
+        assert.equal(f.calls().filter((call) => call[1] === "exec").length, before + 1);
+        assert.equal(
+          f.calls().some((call) => call[1] === "rm"),
+          false,
+        );
+      });
+    }
+  }
 });
 
 test("launch passes only finite metadata to the guest with no credential or private-state mount", (t) => {

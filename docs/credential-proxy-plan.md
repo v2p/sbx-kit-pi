@@ -21,9 +21,9 @@ No credential mount, refresh token, credential RPC or guest auth fallback. Autho
 
 Local tests and image/descriptor smoke tests do not prove native approvals or real Codex acceptance. Names-only checks do not verify the stored token's value or independently attest Docker's backend; see the [host sync contract](credential-sync.md#native-storage-and-verification).
 
-The owner reports successful live session smoke tests after granting `openai-codex.apiKey.domains: [chatgpt.com]`. An old OAuth-only binding did not authorize bearer injection. Transport monitoring remains with the owner; no instrumented proof is claimed. The launcher currently starts with `sbx env run --detach`, which can withhold credentials without prompting for missing approval.
+The owner reports successful live session smoke tests after granting `openai-codex.apiKey.domains: [chatgpt.com]`. An old OAuth-only binding did not authorize bearer injection. Transport monitoring remains with the owner; no instrumented proof is claimed. The private environment now declares that API-key binding for native plan approval, and a read-only post-start check refuses to enter Pi without it. Detached startup is not treated as proof of credential approval; host approval files are never edited by the launcher.
 
-**Next: fix first-run credential approval in the launcher, then separately approved lifecycle/denial validation.** Reuse the production tests rather than expanding diagnostics or repeating the already observed [synthetic Docker probe](credential-probe.md). Successful fresh SSE/WebSocket substitution and rotation were observed there, not in the fixture tests.
+**Next: host validation of the native first-run approve/decline flow, then separately approved lifecycle/denial validation.** Reuse the production tests rather than expanding diagnostics or repeating the already observed [synthetic Docker probe](credential-probe.md). Successful fresh SSE/WebSocket substitution and rotation were observed there, not in the fixture tests.
 
 ## Before real use: separate host approval
 

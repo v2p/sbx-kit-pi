@@ -10,6 +10,7 @@ import {
   inspectEnvironment,
   environmentOverlayFile,
   writeEnvironmentOverlay,
+  verifyCredentialBinding,
   saveEnvironment,
 } from "./launcher-environment.mts";
 import { isMethod } from "./host-rpc-protocol.mts";
@@ -418,6 +419,11 @@ try {
     saveEnvironment(path.join(process.cwd(), "sbxenv.yaml"), undefined, path.basename(root), true);
   } else if (command === "alias-set") {
     createAlias(args);
+  } else if (command === "credential-binding-check") {
+    if (args.length) {
+      throw new Error("credential-binding-check takes no arguments");
+    }
+    verifyCredentialBinding();
   } else if (["fields", "environment", "record", "compare", "forget"].includes(command)) {
     const config = JSON.parse(fs.readFileSync(args[0], "utf8")) as ResolvedConfig;
     if (command === "fields") {
