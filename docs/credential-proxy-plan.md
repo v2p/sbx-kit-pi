@@ -1,6 +1,6 @@
 # Plan: let Docker manage Pi's Codex bearer
 
-**Checkout integrated and locally tested; not deployed or live-validated.** The 0.10.0 image is built/smoke-tested locally but not published. Do not enroll real credentials or recreate a user's sandbox merely to finish this plan.
+**Published and owner smoke-tested in a test sandbox; rollout incomplete.** The 0.10.0 image is published at `docker.io/vposvistelik/sbx-kit-pi:0.10.0` for `linux/amd64`, with registry digest `sha256:d13b5b2d3134b407c41bc05182afff3ea85bb69dadb92867401d826d150bf5d2`. Runtime smoke tests and all 9 packaged entrypoint tests passed before publication. Do not enroll real credentials or recreate a user's sandbox merely to finish this plan.
 
 ## Design: an adapter, not a proxy
 
@@ -21,7 +21,9 @@ No credential mount, refresh token, credential RPC or guest auth fallback. Autho
 
 Local tests and image/descriptor smoke tests do not prove native approvals or real Codex acceptance. Names-only checks do not verify the stored token's value or independently attest Docker's backend; see the [host sync contract](credential-sync.md#native-storage-and-verification).
 
-**Next: separately approved enrollment/deployment/live validation.** Reuse the production tests rather than expanding diagnostics or repeating the already observed [synthetic Docker probe](credential-probe.md). Successful fresh SSE/WebSocket substitution and rotation were observed there, not in the fixture tests.
+The owner reports successful live session smoke tests after granting `openai-codex.apiKey.domains: [chatgpt.com]`. An old OAuth-only binding did not authorize bearer injection. Transport monitoring remains with the owner; no instrumented proof is claimed. The launcher currently starts with `sbx env run --detach`, which can withhold credentials without prompting for missing approval.
+
+**Next: fix first-run credential approval in the launcher, then separately approved lifecycle/denial validation.** Reuse the production tests rather than expanding diagnostics or repeating the already observed [synthetic Docker probe](credential-probe.md). Successful fresh SSE/WebSocket substitution and rotation were observed there, not in the fixture tests.
 
 ## Before real use: separate host approval
 

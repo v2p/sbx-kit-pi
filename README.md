@@ -5,8 +5,9 @@ access from your ChatGPT subscription. Uses OpenAI OAuth—not an API key or API
 billing.
 
 **Development cutover:** this checkout uses Docker-managed bearer injection.
-The 0.10.0 image is not yet published or validated against real Codex. Real
-enrollment and deployment require separate approval and the
+The 0.10.0 image is published, and the owner reports successful live session
+smoke tests in a test sandbox. Credential lifecycle and denial tests remain.
+Real enrollment and deployment require separate approval and the
 [host safety checks](docs/credential-sync.md).
 Do not recreate an existing sandbox until the tested image is available and your
 sandbox-local data is backed up. See the [remaining plan](docs/credential-proxy-plan.md).
