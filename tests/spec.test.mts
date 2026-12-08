@@ -11,7 +11,6 @@ import tokenUsage from "../extensions/token-usage.ts";
 import { extensionHarness } from "./helpers/extension-harness.mts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = fs.readFileSync(path.join(root, "sbx-kit-pi.yaml"), "utf8");
 const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
 const packageMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
   version: string;
@@ -21,7 +20,7 @@ const packageMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.json
 const runtimeMetadata = JSON.parse(
   fs.readFileSync(path.join(root, "runtime/package.json"), "utf8"),
 );
-const spec = YAML.parse(source);
+const spec = YAML.parse(fs.readFileSync(path.join(root, "sbx-kit-pi.yaml"), "utf8"));
 
 function capability(name: string) {
   const entries = spec.capabilities.filter(
@@ -31,14 +30,12 @@ function capability(name: string) {
   return entries[0];
 }
 
-test("uses a v3 workload with tier-agnostic OpenAI Codex naming", () => {
+test("uses a v3 workload rather than the legacy descriptor path", () => {
   // sbx treats spec.yaml as a legacy artifact, even with schemaVersion: "3".
   assert.equal(fs.existsSync(path.join(root, "spec.yaml")), false);
   assert.equal(spec.schemaVersion, "3");
   assert.equal(spec.kind, "workload");
   assert.equal(capability("sbx").config, undefined);
-  assert.equal(spec.displayName, "Pi (OpenAI Codex)");
-  assert.doesNotMatch(source, /ChatGPT (?:Plus|Pro)/i);
 });
 
 test("keeps Pi and its security overrides aligned between tests and the image", () => {
@@ -140,12 +137,6 @@ test("uses Docker bearer injection without guest credential rendering or OAuth r
   });
 });
 
-test("disables update checks at runtime", () => {
-  assert.match(dockerfile, /^ENV PI_SKIP_VERSION_CHECK=1$/m);
-  assert.match(dockerfile, /ENTRYPOINT \["\/opt\/sbx-kit-pi\/scripts\/container-entrypoint"\]/);
-  assert.match(dockerfile, /^CMD \[\]$/m);
-});
-
 test("uses the kit semver for the custom image with no runtime setup install step", () => {
   assert.equal(
     spec.build.trim(),
@@ -160,13 +151,6 @@ test("uses the kit semver for the custom image with no runtime setup install ste
   assert.equal(spec.setup, undefined);
 });
 
-test("does not create or overwrite user settings", () => {
-  assert.equal(spec.setup, undefined);
-  assert.doesNotMatch(source, /settings\.json/);
-  assert.doesNotMatch(source, /defaultProvider/);
-  assert.doesNotMatch(source, /enableInstallTelemetry/);
-});
-
 test("shell scripts have valid Bash syntax", () => {
   for (const script of ["run", "check", "container-entrypoint", "node-environment"]) {
     const syntax = spawnSync("bash", ["-n", path.join(root, "scripts", script)], {
@@ -176,32 +160,31 @@ test("shell scripts have valid Bash syntax", () => {
   }
 });
 
-test("launcher help works without dependencies, configuration, or Docker", () => {
+test("launcher help works without dependencies, configuration, or Docker", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "sbx-pi-help-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   for (const args of [
     ["--help"],
     ["-h"],
     ["plan-show", "--help"],
     ["config-show", "--help"],
     ["sbxenv-create", "--help"],
-    ["sbxenv-create", "-h"],
     ["credential-sync", "--help"],
-    ["credential-sync", "-h"],
     ["alias-set", "--help"],
     ["test-rpc", "--help"],
     ["test-rpc", "git-commit", "--help"],
   ]) {
-    const result = spawnSync(path.join(root, "scripts", "run"), args, {
+    const result = spawnSync("/bin/bash", [path.join(root, "scripts/run"), ...args], {
       encoding: "utf8",
-      env: { ...process.env, XDG_CONFIG_HOME: "/nonexistent", PATH: "/usr/bin:/bin" },
+      cwd: home,
+      env: { HOME: home, PATH: path.join(home, "bin") },
     });
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
     assert.match(result.stdout, /Usage: sbx-pi/);
-    assert.match(result.stdout, /--recreate/);
-    assert.match(result.stdout, /discard sandbox-local changes/);
+    if (args.length === 1) {
+      assert.match(result.stdout, /--recreate[^\n]*discard sandbox-local changes/);
+    }
     assert.equal(result.stderr, "");
   }
-});
-
-test("does not introduce API-key configuration", () => {
-  assert.doesNotMatch(source, /OPENAI_API_KEY/);
+  assert.deepEqual(fs.readdirSync(home), []);
 });

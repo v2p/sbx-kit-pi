@@ -20,6 +20,7 @@ if (( CURRENT == 2 )); then
     plan-show 'Preview Docker changes including the private Pi/session/network layer'
     config-show 'Diagnose launcher paths, session storage and host RPC; no Docker calls'
     sbxenv-create 'Create a minimal sbxenv.yaml here without launching; never overwrite'
+    credential-sync 'Sync the host Codex access token to Docker without launching'
     alias-set 'Save a named kit alias in global configuration'
     completion 'Generate a Zsh autoload completion file'
     test-rpc 'Test host RPC readiness without starting a sandbox'
@@ -28,6 +29,8 @@ elif (( CURRENT == 3 )); then
   case ${words[2]} in
     completion)
       descriptions+=(zsh 'Print Zsh completion code to stdout') ;;
+    credential-sync)
+      descriptions+=(--enroll 'Approve first storage of the Codex access token in Docker') ;;
     test-rpc)
       descriptions+=(git-commit 'Test host approval and Git signing without a repository commit') ;;
   esac

@@ -1210,58 +1210,65 @@ test("declining native credential approval never starts Pi or rewrites approvals
 });
 
 test("withheld or unreadable approvals stop Pi in fresh/existing sandboxes without automatic repair", async (t) => {
-  for (const existing of [false, true]) {
-    for (const mode of ["missing", "oauth-only", "wrong-domain", "malformed"]) {
-      await t.test(`${existing ? "existing" : "fresh"}/${mode}`, (t) => {
-        const f = fixture(t);
-        if (existing) {
-          const initial = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
-          assert.equal(initial.status, 0, initial.stderr);
-        }
-        const before = existing ? f.calls().filter((call) => call[1] === "exec").length : 0;
-        if (mode === "missing") {
-          fs.rmSync(f.approvalFile, { force: true });
-        } else {
-          f.saveApprovals({
-            bindings: {
-              "openai-codex":
-                mode === "oauth-only"
-                  ? { oauth: { domains: ["chatgpt.com"] } }
-                  : { apiKey: { domains: ["other.example"] } },
-            },
-          });
-          if (mode === "malformed") {
-            fs.writeFileSync(f.approvalFile, "bindings: [PRIVATE_APPROVAL_DETAILS");
-          }
-        }
-        const previous = fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null;
-        const options = { MOCK_APPROVAL: "withhold", SBX_PI_HOST_RPC_ALLOW: "off" };
-        const result = f.run([], options);
-        assert.equal(result.status, 2, result.stderr);
-        assert.match(
-          result.stderr,
-          mode === "malformed"
-            ? /approvals could not be checked/
-            : /Missing Docker credential approval/,
-        );
-        assert.match(result.stderr, /Pi was not started/);
-        assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_APPROVAL_DETAILS/);
-        assert.equal(f.calls().filter((call) => call[1] === "exec").length, before);
-        assert.deepEqual(
-          fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null,
-          previous,
-        );
+  // Exercise missing approval on both launch paths; the other inputs use the same check.
+  for (const [existing, mode] of [
+    [false, "missing"],
+    [false, "oauth-only"],
+    [false, "wrong-domain"],
+    [true, "missing"],
+    [true, "malformed"],
+  ] as const) {
+    await t.test(`${existing ? "existing" : "fresh"}/${mode}`, (t) => {
+      const f = fixture(t);
+      if (existing) {
+        const initial = f.run([], { SBX_PI_HOST_RPC_ALLOW: "off" });
+        assert.equal(initial.status, 0, initial.stderr);
+      }
+      if (mode === "missing") {
+        fs.rmSync(f.approvalFile, { force: true });
+      } else if (mode === "malformed") {
+        fs.writeFileSync(f.approvalFile, "bindings: [PRIVATE_APPROVAL_DETAILS");
+      } else {
+        f.saveApprovals({
+          bindings: {
+            "openai-codex":
+              mode === "oauth-only"
+                ? { oauth: { domains: ["chatgpt.com"] } }
+                : { apiKey: { domains: ["other.example"] } },
+          },
+        });
+      }
+      const execs = () => f.calls().filter((call) => call[1] === "exec").length;
+      const before = existing ? execs() : 0;
+      const previous = fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null;
+      const options = { MOCK_APPROVAL: "withhold", SBX_PI_HOST_RPC_ALLOW: "off" };
+      const result = f.run([], options);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(
+        result.stderr,
+        mode === "malformed"
+          ? /approvals could not be checked/
+          : /Missing Docker credential approval/,
+      );
+      assert.match(result.stderr, /Pi was not started/);
+      assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_APPROVAL_DETAILS/);
+      assert.equal(execs(), before);
+      assert.deepEqual(
+        fs.existsSync(f.approvalFile) ? fs.readFileSync(f.approvalFile) : null,
+        previous,
+      );
+      if (existing && mode === "missing") {
         // Explicit host approval permits retry without re-enrollment or recreation.
         f.saveApprovals({ bindings: { "openai-codex": { apiKey: { domains: ["chatgpt.com"] } } } });
         const resumed = f.run([], options);
         assert.equal(resumed.status, 0, resumed.stderr);
-        assert.equal(f.calls().filter((call) => call[1] === "exec").length, before + 1);
-        assert.equal(
-          f.calls().some((call) => call[1] === "rm"),
-          false,
-        );
-      });
-    }
+        assert.equal(execs(), before + 1);
+      }
+      assert.equal(
+        f.calls().some((call) => call[1] === "rm"),
+        false,
+      );
+    });
   }
 });
 

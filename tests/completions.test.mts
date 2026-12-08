@@ -237,6 +237,7 @@ test("Zsh displays help without inserting descriptions", { skip: !zshAvailable }
     ["--rec"],
     ["config"],
     ["sbxenv"],
+    ["credential-sync", "--en"],
     ["completion", "z"],
     ["test-rpc", "g"],
   ]) {
